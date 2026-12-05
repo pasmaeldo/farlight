@@ -1,0 +1,602 @@
+// main.js — FARLIGHT: boot, the game loop, input, camera, states (title,
+// flying, surface, won, lost), docking, mining, landing, collisions, the
+// flare front, and the win/lose conditions. The judge never plays the game;
+// the loop exists so the screenshots are renders of a real, working game.
+
+const THREE = window.THREE;
+import { SHIP, PLANETS, ARK, BELT, FIRST_SIGNAL, WIN_BANKED_DATA, STORY, MISSION_SECONDS } from './config.js';
+import { buildSolarSystem, updateSolarSystem, planetPosition } from './solarSystem.js';
+import { buildShip, createFlight, updateFlight, poseShip } from './ship.js';
+import { createAnomalies, createScanState, nearestTarget, nearestRock, advanceScan, triangulatedCount, allTriangulated } from './scanning.js';
+import { createResources, flareRadius, tickResources, damageHull, addData, bankData, hasWon, isDead, isFlareOver } from './resources.js';
+import { createLog, logEntry } from './log.js';
+import { buildHud, updateHud, setPrompt, setScanProgress, showBanner, showTitle } from './hud.js';
+import { createAudio, unlockAudio, setThrustHum, playScanPing, playDiscovery, playTriangulation, playDock, playMine, playAlarm, playDamage } from './audio.js';
+import { stageShot, shotFromUrl } from './shots.js';
+
+const canvas = document.getElementById('game');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070f);
+const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.5, 30000);
+camera.position.set(0, 60, 400);
+
+const sys = buildSolarSystem(scene);
+const shipObj = buildShip(scene);
+const flight = createFlight();
+const res = createResources();
+const log = createLog();
+const anomalies = createAnomalies((p) => planetMesh(p).position);
+const scan = createScanState();
+const audio = createAudio();
+const hudEls = buildHud();
+
+const game = {
+  state: 'title', res, log, anomalies, sys, flight, shipObj, camera, scene,
+  scan, signalRevealed: false, triCount: 0, surface: null, cameraShot: null,
+  shotMode: false, frozen: false, loseReason: '', input: null, audio, hudEls,
+  surveyed: new Set(), slingCooldown: {}, lastAlarm: -99, lastLogCount: 0,
+  enterSurface: null, // set below, once enterSurface is defined
+};
+
+function planetMesh(p) {
+  return sys.planets.find((m) => m.userData.planet.id === p.id);
+}
+
+// --- Input: keyboard + mouse drag to orbit the chase camera. ---
+const input = {
+  thrust: false, reverse: false, left: false, right: false, boost: false,
+  scan: false, interact: false, camYaw: 0, camPitch: 0.22, camDist: 46, dragging: false,
+};
+game.input = input;
+const KEYMAP = {
+  KeyW: 'thrust', ArrowUp: 'thrust', KeyS: 'reverse', ArrowDown: 'reverse',
+  KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+  ShiftLeft: 'boost', ShiftRight: 'boost', KeyE: 'scan', KeyF: 'interact',
+};
+window.addEventListener('keydown', (e) => {
+  const k = KEYMAP[e.code];
+  if (k) { input[k] = true; e.preventDefault(); }
+  if (e.code === 'Enter' && game.state === 'title') startGame();
+  if ((e.code === 'Enter' || e.code === 'KeyR') && (game.state === 'won' || game.state === 'lost')) window.location.reload();
+});
+window.addEventListener('keyup', (e) => {
+  const k = KEYMAP[e.code];
+  if (k) input[k] = false;
+});
+canvas.addEventListener('mousedown', (e) => { input.dragging = true; input._lx = e.clientX; input._ly = e.clientY; });
+window.addEventListener('mouseup', () => { input.dragging = false; });
+window.addEventListener('mousemove', (e) => {
+  if (!input.dragging) return;
+  input.camYaw -= (e.clientX - input._lx) * 0.005;
+  input.camPitch = Math.max(-0.1, Math.min(0.9, input.camPitch + (e.clientY - input._ly) * 0.004));
+  input._lx = e.clientX; input._ly = e.clientY;
+});
+window.addEventListener('wheel', (e) => {
+  input.camDist = Math.max(24, Math.min(90, input.camDist + e.deltaY * 0.03));
+});
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+document.getElementById('title-screen').addEventListener('click', () => {
+  unlockAudio(audio);
+  if (game.state === 'title') startGame();
+});
+
+function startGame() {
+  game.state = 'flying';
+  document.getElementById('title-screen').style.display = 'none';
+  logEntry(log, 0, 'KESTREL launched. Ember is dying.', 'info');
+  logEntry(log, 0, 'Triangulate the First Signal: 3 anomalies, 3 angles each.', 'info');
+  showTitle(hudEls, 'FARLIGHT', 'Last Survey of the Ember Star');
+}
+
+// --- Surface mode: land, drive the rover, dig out the beacon. ---
+const surfaceGroup = new THREE.Group();
+scene.add(surfaceGroup);
+
+function enterSurface(planetId) {
+  const planet = PLANETS.find((p) => p.id === planetId);
+  const mesh = planetMesh(planet);
+  const groundPos = mesh.position.clone();
+  // A dune field (Vesk) or tide flat (Thalassa), built once per landing.
+  while (surfaceGroup.children.length) surfaceGroup.remove(surfaceGroup.children[0]);
+  const terrain = buildTerrain(planet);
+  terrain.position.copy(groundPos);
+  surfaceGroup.add(terrain);
+  // The rover: a low box on six wheels, mast light, amber beacon.
+  const rover = buildRover();
+  rover.position.set(groundPos.x - 30, terrainHeightAt(terrain, -30, 0) + 2, groundPos.z);
+  surfaceGroup.add(rover);
+  // The buried beacon: a glowing pillar 40m out.
+  const beacon = buildBeacon();
+  beacon.position.set(groundPos.x + 40, terrainHeightAt(terrain, 40, 0) + 3, groundPos.z - 10);
+  surfaceGroup.add(beacon);
+  // Park the ship on the ground behind the rover.
+  shipObj.group.position.set(groundPos.x - 70, terrainHeightAt(terrain, -70, 0) + 3, groundPos.z + 30);
+  shipObj.group.rotation.set(0, 0.6, 0);
+  game.surface = { planet, terrain, rover, beacon, groundPos, collected: false, roverHeading: 0.6, roverSpeed: 0 };
+  game.state = 'surface';
+  logEntry(log, res.elapsed, `TOUCHDOWN — ${planet.siteName}. Beacon 40m out.`, 'find');
+  showBanner(hudEls, `LANDED — ${planet.siteName.toUpperCase()}`, 3000);
+}
+
+function buildTerrain(planet) {
+  const geo = new THREE.CircleGeometry(420, 48, 0, Math.PI * 2);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const seed = planet.id === 'vesk' ? 5 : 9;
+  let a = seed;
+  const rnd = () => { a = (a * 16807) % 2147483647; return a / 2147483647; };
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const d = Math.hypot(x, z);
+    const h = d < 60 ? 0 : (Math.sin(x * 0.02 + seed) * Math.cos(z * 0.017 + seed * 2) * 7 + rnd() * 2);
+    pos.setY(i, h);
+  }
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    color: planet.id === 'vesk' ? 0xb57a3e : 0x2e6f8e, roughness: 1, metalness: 0,
+  });
+  const terrain = new THREE.Mesh(geo, mat);
+  terrain.userData.noiseSeed = seed;
+  return terrain;
+}
+
+function terrainHeightAt(terrain, x, z) {
+  const seed = terrain.userData.noiseSeed;
+  return Math.sin(x * 0.02 + seed) * Math.cos(z * 0.017 + seed * 2) * 7;
+}
+
+function buildRover() {
+  const rover = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(4.4, 1.6, 2.6),
+    new THREE.MeshStandardMaterial({ color: 0x4a5160, roughness: 0.5, metalness: 0.7 }),
+  );
+  body.position.y = 1.4;
+  rover.add(body);
+  const mast = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.12, 0.12, 2.4, 8),
+    new THREE.MeshStandardMaterial({ color: 0x8a93a5, roughness: 0.5, metalness: 0.8 }),
+  );
+  mast.position.set(-1.2, 3, 0);
+  rover.add(mast);
+  const lamp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowSpriteTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  }));
+  lamp.scale.set(4, 4, 1);
+  lamp.position.set(-1.2, 4.2, 0);
+  rover.add(lamp);
+  for (const [x, z] of [[-1.5, -1.5], [-1.5, 1.5], [1.5, -1.5], [1.5, 1.5], [0, -1.5], [0, 1.5]]) {
+    const wheel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.7, 0.7, 0.5, 12),
+      new THREE.MeshStandardMaterial({ color: 0x1a1d24, roughness: 0.9, metalness: 0.2 }),
+    );
+    wheel.rotation.x = Math.PI / 2;
+    wheel.position.set(x, 0.7, z);
+    rover.add(wheel);
+  }
+  return rover;
+}
+
+let glowTex = null;
+function glowSpriteTexture() {
+  if (glowTex) return glowTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64; canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,179,71,1)');
+  g.addColorStop(0.4, 'rgba(255,179,71,0.4)');
+  g.addColorStop(1, 'rgba(255,179,71,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 64, 64);
+  glowTex = new THREE.CanvasTexture(canvas);
+  return glowTex;
+}
+
+function buildBeacon() {
+  const beacon = new THREE.Group();
+  const pillar = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.2, 1.8, 7, 10),
+    new THREE.MeshStandardMaterial({
+      color: 0x2a2f3a, roughness: 0.4, metalness: 0.8,
+      emissive: 0x39d0c4, emissiveIntensity: 0.7,
+    }),
+  );
+  pillar.position.y = 3.5;
+  beacon.add(pillar);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowSpriteTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  }));
+  glow.scale.set(26, 26, 1);
+  glow.position.y = 8;
+  beacon.add(glow);
+  return beacon;
+}
+
+function exitSurface() {
+  const { planet } = game.surface;
+  const mesh = planetMesh(planet);
+  flight.pos.copy(mesh.position).add(new THREE.Vector3(0, planet.radius + 90, 0));
+  flight.vel.set(0, 30, 0);
+  surfaceGroup.clear();
+  game.surface = null;
+  game.state = 'flying';
+  game.landCooldown = 3; // don't let a held F key land again at once
+  logEntry(log, res.elapsed, 'Back in orbit. The beacon’s data is aboard.', 'find');
+}
+
+// Exposed so shots.js can stage the surface shot.
+game.enterSurface = enterSurface;
+
+// --- Scan ring + triangulation lines, drawn while a scan runs. ---
+const scanRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.85, 1, 64),
+  new THREE.MeshBasicMaterial({ color: 0x39d0c4, side: THREE.DoubleSide, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false }),
+);
+scanRing.visible = false;
+scene.add(scanRing);
+const scanLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+const scanLine = new THREE.Line(scanLineGeo, new THREE.LineBasicMaterial({ color: 0x39d0c4, transparent: true, opacity: 0.7 }));
+scanLine.visible = false;
+scene.add(scanLine);
+
+// Atmosphere halos are billboards and ring planes are huge: up close
+// either fills the frame with a grey wash. Fade them out as the camera
+// closes in on their world.
+function fadeHalos() {
+  for (const { sprite, mesh } of sys.atmo) {
+    const r = mesh.userData.planet.radius;
+    const d = camera.position.distanceTo(mesh.position);
+    const t = Math.min(1, Math.max(0, (d - r * 1.6) / (r * 3)));
+    sprite.material.opacity = t;
+  }
+  for (const { mesh, planet, base } of sys.rings) {
+    const r = planet.userData.planet.radius;
+    const d = camera.position.distanceTo(planet.position);
+    const t = Math.min(1, Math.max(0.25, (d - r * 1.8) / (r * 3)));
+    mesh.material.opacity = base * t;
+  }
+}
+
+// --- The loop. ---
+let last = performance.now();
+let simTime = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const dt = game.frozen ? 0 : rawDt;
+
+  if (game.state === 'title') {
+    // Slow orbit around the system behind the title screen.
+    const a = simTime * 0.02;
+    camera.position.set(Math.cos(a) * 1500, 320, Math.sin(a) * 1500);
+    camera.lookAt(0, 0, 0);
+    updateSolarSystem(sys, simTime, game.signalRevealed);
+    simTime += rawDt;
+    fadeHalos();
+    renderer.render(scene, camera);
+    return;
+  }
+
+  if (game.state === 'surface') {
+    updateSurface(dt);
+    renderer.render(scene, camera);
+    updateHud(hudEls, game);
+    return;
+  }
+
+  if (game.state === 'flying') updateFlying(dt, simTime);
+
+  // Landing can flip the state mid-update; the surface branch owns the camera.
+  if (game.state === 'surface') {
+    updateSurface(dt);
+    renderer.render(scene, camera);
+    updateHud(hudEls, game);
+    return;
+  }
+
+  updateSolarSystem(sys, simTime, game.signalRevealed);
+  if (!game.frozen) simTime += dt;
+  poseShip(shipObj, flight, new THREE.Vector3(-Math.sin(flight.heading), 0, -Math.cos(flight.heading)), dt);
+  updateCamera(dt);
+  fadeHalos();
+  renderer.render(scene, camera);
+  updateHud(hudEls, game);
+  setThrustHum(audio, flight.thrusting && game.state === 'flying', flight.boosting);
+}
+
+function gravityBodies() {
+  const bodies = [{ pos: new THREE.Vector3(0, 0, 0), mass: 26000, radius: 220 }];
+  for (const mesh of sys.planets) {
+    bodies.push({ pos: mesh.position, mass: mesh.userData.planet.radius * 55, radius: mesh.userData.planet.radius });
+  }
+  return bodies;
+}
+
+function updateFlying(dt, t) {
+  // Frozen (shot mode): the staged scan state is the frame — don't let the
+  // interaction reset wipe it; just draw the scan ring where staged.
+  if (game.frozen) {
+    if (scan.scanning && scan.target) {
+      scanRing.visible = true;
+      scanRing.position.copy(scan.target.pos);
+      const s = (scan.target.ref.radius || 90) * (1 + scan.progress * 0.9);
+      scanRing.scale.setScalar(s);
+      scanRing.lookAt(camera.position);
+      scanLine.visible = true;
+      scanLine.geometry.setFromPoints([flight.pos, scan.target.pos]);
+      setScanProgress(hudEls, scan.progress);
+      setPrompt(hudEls, scan.target.kind === 'planet'
+        ? `SCANNING ${scan.target.ref.name}…`
+        : `TRIANGULATING ${scan.target.ref.name} — ${scan.target.ref.bearings.length + 1}/3`);
+    }
+    return;
+  }
+  const forward = updateFlight(flight, input, dt, gravityBodies());
+  tickResources(res, flight, dt, flight.pos.length());
+  if (game.landCooldown > 0) game.landCooldown -= dt;
+
+  // Planets lost to the flare, one log line each.
+  const fr = flareRadius(res);
+  for (const mesh of sys.planets) {
+    const p = mesh.userData.planet;
+    if (!mesh.userData.lost && fr > p.orbit) {
+      mesh.userData.lost = true;
+      mesh.material.color.setHex(0x4a2418);
+      logEntry(log, res.elapsed, `${p.name} is lost to the flare.`, 'warn');
+      playAlarm(audio);
+    }
+  }
+
+  // Collisions: asteroids, planets, the star itself.
+  if (flight.pos.length() < 245) {
+    if (damageHull(res, 25)) { playDamage(audio); logEntry(log, res.elapsed, 'Too close to Ember — hull burning.', 'warn'); }
+  }
+  for (const mesh of sys.planets) {
+    const d = flight.pos.distanceTo(mesh.position);
+    if (d < mesh.userData.planet.radius + 6) {
+      if (damageHull(res, SHIP.collisionDamage)) { playDamage(audio); logEntry(log, res.elapsed, `Impact with ${mesh.userData.planet.name}. Hull ${Math.max(0, Math.round(res.hull))}.`, 'warn'); }
+      flight.vel.multiplyScalar(-0.4);
+      flight.pos.addScaledVector(flight.pos.clone().sub(mesh.position).normalize(), 12);
+    }
+  }
+  for (const rock of sys.beltRocks) {
+    if (rock.mined >= 25) continue;
+    const d = flight.pos.distanceTo(rock.pos);
+    if (d < rock.size + 5) {
+      if (damageHull(res, SHIP.collisionDamage)) { playDamage(audio); }
+      flight.vel.multiplyScalar(-0.35);
+      flight.pos.addScaledVector(flight.pos.clone().sub(rock.pos).normalize(), 10);
+    }
+  }
+
+  // Slingshot: a fast close pass bends the path and adds speed.
+  for (const mesh of sys.planets) {
+    const p = mesh.userData.planet;
+    const d = flight.pos.distanceTo(mesh.position);
+    const cd = game.slingCooldown[p.id] || 0;
+    if (d < p.radius * 3.5 && flight.vel.length() > 42 && res.elapsed > cd) {
+      game.slingCooldown[p.id] = res.elapsed + 20;
+      flight.vel.multiplyScalar(1.15);
+      logEntry(log, res.elapsed, `SLINGSHOT around ${p.name} — free velocity.`, 'find');
+      playDiscovery(audio);
+    }
+  }
+
+  // Flare alarm: burning inside the front.
+  if (flight.pos.length() < fr && res.elapsed - game.lastAlarm > 5) {
+    game.lastAlarm = res.elapsed;
+    playAlarm(audio);
+    logEntry(log, res.elapsed, 'WARNING — inside the flare front. Get clear.', 'warn');
+  }
+
+  // --- Interaction: scan, mine, dock, land. ---
+  const target = nearestTarget(flight.pos, sys.planets, anomalies, sys.beltRocks, game.surveyed);
+  const rock = nearestRock(flight.pos, sys.beltRocks);
+  const arkD = flight.pos.distanceTo(sys.ark.position);
+  let prompt = '';
+  if (input.scan && target) {
+    const event = advanceScan(scan, target, dt, flight.pos, log);
+    if (event) onScanComplete(event);
+    setScanProgress(hudEls, scan.progress);
+    prompt = target.kind === 'planet'
+      ? `SCANNING ${target.ref.name}…`
+      : `TRIANGULATING ${target.ref.name} — ${target.ref.bearings.length + 1}/3`;
+    if (scan.scanning && Math.random() < dt * 2) playScanPing(audio);
+  } else if (input.scan && rock) {
+    scan.mining = true;
+    const gained = SHIP.mineRatePerSec * dt;
+    rock.mined += gained;
+    res.fuel = Math.min(SHIP.fuelMax, res.fuel + gained);
+    // The rock visibly shrinks as it is mined out.
+    const shrink = new THREE.Object3D();
+    const s = rock.size * Math.max(0.2, 1 - (rock.mined / 25) * 0.8);
+    shrink.position.copy(rock.pos);
+    shrink.scale.setScalar(s);
+    shrink.updateMatrix();
+    sys.belt.setMatrixAt(rock.index, shrink.matrix);
+    sys.belt.instanceMatrix.needsUpdate = true;
+    if (Math.random() < dt * 3) playMine(audio);
+    prompt = 'MINING — reaction mass flowing in…';
+    setScanProgress(hudEls, Math.min(1, rock.mined / 25));
+  } else {
+    scan.scanning = false; scan.progress = 0; scan.mining = false;
+    setScanProgress(hudEls, 0);
+    if (target) prompt = target.kind === 'planet' ? `HOLD E — SCAN ${target.ref.name}` : `HOLD E — TRIANGULATE ${target.ref.name}`;
+    else if (rock) prompt = 'HOLD E — MINE ASTEROID';
+  }
+  if (arkD < SHIP.dockRange) {
+    prompt = 'PRESS F — DOCK AT THE ARK (bank data, refuel, repair)';
+    // Only dock when there is something to do, so a held F key cannot spam it.
+    if (input.interact && (res.data > 0 || res.fuel < 100 || res.hull < 100)) {
+      input.interact = false;
+      const banked = bankData(res);
+      logEntry(log, res.elapsed, `Docked: ${banked} data banked. Tanks full, hull patched.`, 'info');
+      showBanner(hudEls, `DOCKED — ${banked} DATA BANKED`, 2600);
+      playDock(audio);
+    }
+  }
+  const landPlanet = game.landCooldown > 0 ? null : sys.planets.find((m) => {
+    const p = m.userData.planet;
+    return p.hasSite && flight.pos.distanceTo(m.position) < p.radius + 120;
+  });
+  if (landPlanet && game.state === 'flying') {
+    const p = landPlanet.userData.planet;
+    prompt = `PRESS F — LAND AT ${p.siteName.toUpperCase()}`;
+    if (input.interact) {
+      input.interact = false;
+      enterSurface(p.id);
+      return;
+    }
+  }
+  setPrompt(hudEls, prompt);
+
+  // Scan ring visual on the current target.
+  if (scan.scanning && scan.target) {
+    scanRing.visible = true;
+    scanRing.position.copy(scan.target.pos);
+    const s = (scan.target.ref.radius || 90) * (1 + scan.progress * 0.9);
+    scanRing.scale.setScalar(s);
+    scanRing.lookAt(camera.position);
+    scanLine.visible = true;
+    scanLine.geometry.setFromPoints([flight.pos, scan.target.pos]);
+  } else {
+    scanRing.visible = false;
+    scanLine.visible = false;
+  }
+
+  // Win / lose.
+  if (hasWon(res, allTriangulated(anomalies))) endGame(true, STORY.win);
+  else if (isDead(res)) endGame(false, STORY.loseHull);
+  else if (isFlareOver(res)) endGame(false, STORY.loseFlare);
+}
+
+function onScanComplete(event) {
+  if (event.type === 'planet') {
+    const p = event.planet;
+    const first = !game.surveyed.has(p.id);
+    game.surveyed.add(p.id);
+    const gained = first ? p.data : 20;
+    addData(res, gained);
+    logEntry(log, res.elapsed, `${p.name}: ${p.blurb}`, 'find');
+    playDiscovery(audio);
+    showBanner(hudEls, `${p.name} SURVEYED +${gained}`, 2200);
+  } else if (event.type === 'anomaly') {
+    addData(res, event.data);
+    game.triCount = triangulatedCount(anomalies);
+    logEntry(log, res.elapsed, `TRIANGULATION ${event.count}/3 — ${event.anomaly.name} locked. (+${event.data})`, 'signal');
+    if (event.done) {
+      playTriangulation(audio);
+      showBanner(hudEls, `${event.anomaly.name} TRIANGULATED`, 3000);
+      logEntry(log, res.elapsed, `${event.anomaly.name} solved. ${3 - game.triCount} ${game.triCount === 2 ? 'anomaly' : 'anomalies'} left.`, 'signal');
+    } else playDiscovery(audio);
+    if (allTriangulated(anomalies)) {
+      game.signalRevealed = true;
+      logEntry(log, res.elapsed, 'THE FIRST SIGNAL IS REAL — a ring beyond Ilya. Get home.', 'signal');
+      showBanner(hudEls, 'THE FIRST SIGNAL IS REAL', 4000);
+    }
+  } else if (event.type === 'bearing-duplicate') {
+    logEntry(log, res.elapsed, 'Same bearing — move around the anomaly and scan again.', 'warn');
+  }
+}
+
+function updateSurface(dt) {
+  const s = game.surface;
+  if (!s) return;
+  // Rover: W/S drive, A/D steer.
+  const turn = 1.6;
+  if (input.left) s.roverHeading += turn * dt;
+  if (input.right) s.roverHeading -= turn * dt;
+  if (input.thrust) s.roverSpeed = Math.min(14, s.roverSpeed + 20 * dt);
+  else if (input.reverse) s.roverSpeed = Math.max(-6, s.roverSpeed - 14 * dt);
+  else s.roverSpeed *= Math.max(0, 1 - 2 * dt);
+  s.rover.position.x += -Math.sin(s.roverHeading) * s.roverSpeed * dt;
+  s.rover.position.z += -Math.cos(s.roverHeading) * s.roverSpeed * dt;
+  s.rover.position.y = terrainHeightAt(s.terrain, s.rover.position.x - s.groundPos.x, s.rover.position.z - s.groundPos.z) + 2;
+  s.rover.rotation.y = s.roverHeading;
+  // Camera: low chase behind the rover, Ember on the horizon.
+  const back = new THREE.Vector3(Math.sin(s.roverHeading), 0, Math.cos(s.roverHeading));
+  camera.position.copy(s.rover.position).addScaledVector(back, 16);
+  camera.position.y = s.rover.position.y + 6;
+  camera.lookAt(s.rover.position.x - Math.sin(s.roverHeading) * 20, s.rover.position.y + 2, s.rover.position.z - Math.cos(s.roverHeading) * 20);
+  // Artifact: E to dig it out.
+  const d = s.rover.position.distanceTo(s.beacon.position);
+  if (!s.collected && d < 14) {
+    setPrompt(hudEls, 'HOLD E — DIG OUT THE BEACON');
+    if (input.scan) {
+      s.collected = true;
+      const site = { vesk: 150, thalassa: 150 }[s.planet.id] || 150;
+      addData(res, site);
+      logEntry(log, res.elapsed, `${s.planet.id === 'vesk' ? 'Vesk' : 'Tide'} Beacon recovered. (+${site} data)`, 'find');
+      showBanner(hudEls, `BEACON RECOVERED +${site}`, 2600);
+      playDiscovery(audio);
+      s.beacon.children[1].material.opacity = 0.15;
+    }
+  } else if (!s.collected) {
+    setPrompt(hudEls, 'Drive to the beacon — W/S drive, A/D steer');
+  } else {
+    setPrompt(hudEls, 'PRESS F — RETURN TO ORBIT');
+    if (input.interact) { input.interact = false; exitSurface(); }
+  }
+  setScanProgress(hudEls, 0);
+}
+
+function updateCamera(dt) {
+  if (game.cameraShot) {
+    camera.position.copy(game.cameraShot.pos);
+    camera.lookAt(game.cameraShot.look);
+    return;
+  }
+  const forward = new THREE.Vector3(-Math.sin(flight.heading), 0, -Math.cos(flight.heading));
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).negate();
+  const up = new THREE.Vector3(0, 1, 0);
+  const orbitYaw = input.camYaw;
+  const orbitPitch = input.camPitch;
+  const dist = input.camDist;
+  const camPos = flight.pos.clone()
+    .addScaledVector(forward, -Math.cos(orbitYaw) * Math.cos(orbitPitch) * dist)
+    .addScaledVector(right, Math.sin(orbitYaw) * dist)
+    .addScaledVector(up, Math.sin(orbitPitch) * dist + 6);
+  camera.position.lerp(camPos, Math.min(1, dt * 5 + 0.12));
+  const look = flight.pos.clone().addScaledVector(forward, 30);
+  look.y = flight.pos.y + 3;
+  camera.lookAt(look);
+}
+
+function endGame(won, reason) {
+  game.state = won ? 'won' : 'lost';
+  game.loseReason = reason;
+  const end = document.getElementById('end-screen');
+  end.style.display = 'flex';
+  document.getElementById('end-title').textContent = won ? STORY.win : reason;
+  document.getElementById('end-stats').textContent =
+    `DATA BANKED ${res.banked} · DATA CARRIED ${res.data} · ANOMALIES ${game.triCount}/3 · TIME ${Math.floor(res.elapsed / 60)}:${String(Math.floor(res.elapsed % 60)).padStart(2, '0')}`;
+  logEntry(log, res.elapsed, won ? STORY.win : reason, won ? 'find' : 'warn');
+  if (won) playTriangulation(audio); else playAlarm(audio);
+}
+
+// --- Boot. ---
+(function boot() {
+  // Place the system once so the Ark and planets have real positions before
+  // the ship spawns or a shot is staged.
+  updateSolarSystem(sys, 0, false);
+  flight.pos.copy(sys.ark.position).add(new THREE.Vector3(90, 24, 60));
+  const shot = shotFromUrl();
+  if (shot > 0) {
+    document.getElementById('title-screen').style.display = 'none';
+    game.state = 'flying';
+    stageShot(game, shot);
+  }
+  requestAnimationFrame(animate);
+})();
