@@ -36,6 +36,7 @@
   .meter .value { font-size: 15px; font-weight: bold; min-width: 30px; }
   .meter .value.big { font-size: 22px; color: #ffb347; }
   #hud-triangulation { margin-top: 4px; font-size: 13px; }
+  #hud-upgrades { margin-top: 3px; font-size: 11px; white-space: nowrap; }
   .pip-group { color: #39d0c4; letter-spacing: 2px; margin-right: 6px; }
   #hud-log {
     left: 14px; bottom: 14px; width: 520px; min-height: 86px;
@@ -88,6 +89,42 @@
   #end-title { font-size: 40px; letter-spacing: 6px; margin-bottom: 14px; }
   #end-stats { font-family: Consolas, monospace; font-size: 14px; color: #ffb347; line-height: 1.8; }
   #end-hint { margin-top: 26px; font-family: Consolas, monospace; font-size: 13px; color: #c9c2b2; }
+  #ark-panel {
+    position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column;
+    align-items: center; justify-content: center; text-align: left;
+    background: rgba(5,7,15,0.66); color: #f4ecdf; font-family: Consolas, monospace;
+  }
+  #ark-panel h3 { font-size: 22px; letter-spacing: 6px; color: #39d0c4; margin: 0 0 6px 0; }
+  #ark-banked { font-size: 13px; color: #ffb347; margin-bottom: 16px; letter-spacing: 1px; }
+  #ark-rows { width: 560px; }
+  .ark-row {
+    display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin-bottom: 8px;
+    background: rgba(5,7,15,0.72); border: 1px solid rgba(244,236,223,0.16); border-radius: 6px;
+    font-size: 13px;
+  }
+  .ark-key { color: #8a8474; width: 16px; }
+  .ark-name { width: 74px; font-weight: bold; letter-spacing: 1px; }
+  .ark-desc { flex: 1; color: #c9c2b2; }
+  .ark-pips { color: #39d0c4; letter-spacing: 2px; }
+  .ark-row button {
+    font-family: Consolas, monospace; font-size: 13px; font-weight: bold; cursor: pointer;
+    background: #39d0c4; color: #05070f; border: none; border-radius: 4px; padding: 6px 12px;
+  }
+  .ark-row button:disabled { background: rgba(244,236,223,0.18); color: #8a8474; cursor: default; }
+  #ark-launch {
+    margin-top: 10px; font-family: Consolas, monospace; font-size: 14px; letter-spacing: 3px;
+    background: transparent; color: #39d0c4; border: 1px solid #39d0c4; border-radius: 4px;
+    padding: 9px 22px; cursor: pointer;
+  }
+  #pause-screen, #help-screen {
+    position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    background: rgba(5,7,15,0.72); color: #f4ecdf;
+  }
+  #pause-screen h2 { font-size: 34px; letter-spacing: 8px; margin: 0 0 10px 0; font-family: Georgia, serif; }
+  #pause-screen p, #help-screen p { font-family: Consolas, monospace; font-size: 13px; color: #c9c2b2; line-height: 2.0; margin: 0; }
+  #help-screen h2 { font-size: 26px; letter-spacing: 6px; margin: 0 0 14px 0; font-family: Georgia, serif; color: #ffb347; }
+  #help-screen .keys { text-align: left; font-family: Consolas, monospace; font-size: 13px; line-height: 2.1; color: #f4ecdf; }
 </style>
 </head>
 <body>
@@ -101,14 +138,41 @@
   You fly the survey skiff <b>KESTREL</b> — the last ship out here. Scan three
   anomalies from three angles each to triangulate the <b>First Signal</b>, bank
   1000 survey data at the Ark, and get home before the light takes you.</p>
-  <p>Fuel is a decision. The flare is a clock. The map rewards going further.</p>
-  <div class="keys">W/S thrust &nbsp;·&nbsp; A/D steer &nbsp;·&nbsp; SHIFT boost &nbsp;·&nbsp; E scan / mine &nbsp;·&nbsp; F dock / land &nbsp;·&nbsp; drag: camera</div>
+  <p>Fuel is a decision. The flare is a clock. The map rewards going further.
+  Banked data buys upgrades at the Ark — engines, scanner, hull, tank.</p>
+  <div class="keys">W/S thrust &nbsp;·&nbsp; A/D steer &nbsp;·&nbsp; SHIFT boost &nbsp;·&nbsp; E scan / mine &nbsp;·&nbsp; F dock / land &nbsp;·&nbsp; drag: camera<br>P pause &nbsp;·&nbsp; H help &nbsp;·&nbsp; M mute &nbsp;·&nbsp; 1–4 buy upgrades at the Ark</div>
   <div class="launch">— CLICK TO LAUNCH —</div>
 </div>
 <div id="end-screen">
   <div id="end-title"></div>
   <div id="end-stats"></div>
   <div id="end-hint">Press R to fly again</div>
+</div>
+<div id="ark-panel">
+  <h3>ARK — SHIPYARD</h3>
+  <div id="ark-banked"></div>
+  <div id="ark-rows"></div>
+  <button id="ark-launch">LAUNCH [F]</button>
+</div>
+<div id="pause-screen">
+  <h2>PAUSED</h2>
+  <p>P to resume &nbsp;·&nbsp; H for help &nbsp;·&nbsp; M to mute</p>
+</div>
+<div id="help-screen">
+  <h2>HOW TO FLY</h2>
+  <div class="keys">
+    W/S — thrust / reverse &nbsp;·&nbsp; A/D — steer &nbsp;·&nbsp; SHIFT — boost<br>
+    E (hold) — scan a planet, triangulate an anomaly, mine an asteroid<br>
+    F — dock at the Ark / land on Vesk or Thalassa / return to orbit<br>
+    Drag mouse — orbit the camera &nbsp;·&nbsp; Wheel — zoom<br>
+    P — pause &nbsp;·&nbsp; H — this help &nbsp;·&nbsp; M — mute &nbsp;·&nbsp; 1–4 — buy upgrades at the Ark<br><br>
+    THE JOB — Triangulate the First Signal: scan each of the 3 anomalies<br>
+    from 3 angles at least 40° apart. Bank 1000 data at the Ark to win.<br>
+    Banked data also buys upgrades: ENGINE (thrust + speed), SCANNER<br>
+    (faster scans, longer reach), HULL (max integrity), TANK (max fuel).<br>
+    The flare sterilises the system in 12 minutes. Get home.
+  </div>
+  <p style="margin-top:18px">H or Esc to close</p>
 </div>
 <script src="./vendor/three.min.js"></script>
 <script type="module" src="./src/main.js"></script>

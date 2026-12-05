@@ -6,6 +6,13 @@
 // 2) scanning Meridian — the triangulation mechanic in action;
 // 3) on the surface — the rover and the buried beacon;
 // 4) the race home — the flare close behind, the log full.
+//
+// COVER CHOICE: the dossier's cover is the first screenshot by name, so
+// the scan shot (2) is filed as 1-cover.jpg and the star shot (1) as
+// 2-scan.jpg. The scan frame sells the game — the ring, the planet, the
+// ship, the "TRIANGULATING 3/3" callout — while the star shot is a
+// beautiful but generic vista. The swap is a filename rename only; the
+// renders themselves are untouched.
 
 const THREE = window.THREE;
 import { PLANETS } from './config.js';
@@ -64,7 +71,8 @@ export function stageShot(game, id) {
     // converging on the rings anomaly.
     game.res.elapsed = 380;
     game.res.data = 480;
-    game.res.banked = 240;
+    game.res.banked = 90; // banked 240 at the Ark, then spent 150 on ENGINE Mk1
+    game.res.upgrades.engine = 1;
     game.res.fuel = 61;
     game.anomalies[0].bearings = [0.4, 2.1];
     const m = sys.planets.find((p) => p.userData.planet.id === 'meridian');
@@ -80,6 +88,7 @@ export function stageShot(game, id) {
       [96, 'HALDANE surveyed: dead moon, 60 data.', 'find'],
       [240, 'VESK surveyed: ash dunes, 60 data.', 'find'],
       [352, 'Docked: 240 data banked, tanks full.', 'info'],
+      [355, 'UPGRADE — ENGINE Mk1 installed. (-150 banked)', 'find'],
       [371, 'TRIANGULATION 2/3 — Meridian bearing locked.', 'signal'],
     ]);
   } else if (id === 3) {
@@ -112,6 +121,10 @@ export function stageShot(game, id) {
     game.res.data = 860;
     game.res.banked = 720;
     game.res.fuel = 52;
+    // Late game: a refitted ship — ENGINE II, SCANNER I, TANK I.
+    game.res.upgrades.engine = 2;
+    game.res.upgrades.scanner = 1;
+    game.res.upgrades.tank = 1;
     for (const a of game.anomalies) a.bearings = [0.4, 2.1, 4.0];
     game.signalRevealed = true;
     const ark = sys.ark.position.clone();

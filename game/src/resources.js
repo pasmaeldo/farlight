@@ -3,13 +3,15 @@
 // turns the map into a countdown. Every decision spends one of these.
 
 import { SHIP, MISSION_SECONDS, FLARE_START_RADIUS, FLARE_END_RADIUS, WIN_BANKED_DATA } from './config.js';
+import { createUpgrades, effFuelMax, effHullMax } from './upgrades.js';
 
 export function createResources() {
   return {
     fuel: SHIP.fuelMax,
     hull: SHIP.hullMax,
     data: 0,        // carried, unbanked survey data
-    banked: 0,      // banked at the Ark — the number that wins
+    banked: 0,      // banked at the Ark — the number that wins (and buys upgrades)
+    upgrades: createUpgrades(),
     elapsed: 0,     // mission seconds
     collisionCooldown: 0,
     flareDamageTick: 0,
@@ -66,8 +68,8 @@ export function bankData(res) {
   const amount = res.data;
   res.banked += amount;
   res.data = 0;
-  res.fuel = SHIP.fuelMax;
-  res.hull = SHIP.hullMax;
+  res.fuel = effFuelMax(res);
+  res.hull = effHullMax(res);
   return amount;
 }
 

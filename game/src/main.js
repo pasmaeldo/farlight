@@ -9,9 +9,10 @@ import { buildSolarSystem, updateSolarSystem, planetPosition } from './solarSyst
 import { buildShip, createFlight, updateFlight, poseShip } from './ship.js';
 import { createAnomalies, createScanState, nearestTarget, nearestRock, advanceScan, triangulatedCount, allTriangulated } from './scanning.js';
 import { createResources, flareRadius, tickResources, damageHull, addData, bankData, hasWon, isDead, isFlareOver } from './resources.js';
+import { buyUpgrade, effThrustMul, effMaxSpeedMul, effScanSeconds, effScanRange, effFuelMax, effHullMax } from './upgrades.js';
 import { createLog, logEntry } from './log.js';
-import { buildHud, updateHud, setPrompt, setScanProgress, showBanner, showTitle } from './hud.js';
-import { createAudio, unlockAudio, setThrustHum, playScanPing, playDiscovery, playTriangulation, playDock, playMine, playAlarm, playDamage } from './audio.js';
+import { buildHud, updateHud, setPrompt, setScanProgress, showBanner, showTitle, showArkPanel, hideArkPanel, renderArkPanel } from './hud.js';
+import { createAudio, unlockAudio, setThrustHum, setMuted, isMuted, playScanPing, playDiscovery, playTriangulation, playDock, playMine, playAlarm, playDamage, playUpgrade, playDenied } from './audio.js';
 import { stageShot, shotFromUrl } from './shots.js';
 
 const canvas = document.getElementById('game');
@@ -42,6 +43,8 @@ const game = {
   shotMode: false, frozen: false, loseReason: '', input: null, audio, hudEls,
   surveyed: new Set(), slingCooldown: {}, lastAlarm: -99, lastLogCount: 0,
   enterSurface: null, // set below, once enterSurface is defined
+  paused: false, helpOpen: false,
+  mods: { thrustMul: 1, maxSpeedMul: 1 }, // engine upgrade multipliers, recomputed each frame
 };
 
 function planetMesh(p) {
@@ -59,7 +62,67 @@ const KEYMAP = {
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
   ShiftLeft: 'boost', ShiftRight: 'boost', KeyE: 'scan', KeyF: 'interact',
 };
+function togglePause() {
+  if (game.state !== 'flying' && game.state !== 'surface') return;
+  game.paused = !game.paused;
+  document.getElementById('pause-screen').style.display = game.paused ? 'flex' : 'none';
+  if (game.paused) setThrustHum(audio, false, false);
+}
+
+function toggleHelp() {
+  if (game.state !== 'flying' && game.state !== 'surface' && !game.helpOpen) return;
+  game.helpOpen = !game.helpOpen;
+  document.getElementById('help-screen').style.display = game.helpOpen ? 'flex' : 'none';
+  // Help pauses the game; closing it resumes, unless the player paused separately.
+  if (game.helpOpen && !game.paused) { game.paused = true; game._helpPaused = true; }
+  else if (!game.helpOpen && game._helpPaused) {
+    game.paused = false; game._helpPaused = false;
+    document.getElementById('pause-screen').style.display = 'none';
+  }
+}
+
+function closeDock() {
+  hideArkPanel();
+  game.state = 'flying';
+  setPrompt(hudEls, '');
+}
+
+function tryBuy(key) {
+  const bought = buyUpgrade(res, key);
+  if (bought) {
+    logEntry(log, res.elapsed, `UPGRADE — ${key.toUpperCase()} Mk${bought.level} installed. (-${bought.cost} banked)`, 'find');
+    showBanner(hudEls, `${key.toUpperCase()} Mk${bought.level} INSTALLED`, 2400);
+    playUpgrade(audio);
+  } else {
+    playDenied(audio);
+  }
+  renderArkPanel(game);
+}
+
+document.getElementById('ark-rows').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-upg]');
+  if (b && game.state === 'docked') tryBuy(b.dataset.upg);
+});
+document.getElementById('ark-launch').addEventListener('click', () => {
+  if (game.state === 'docked') closeDock();
+});
+
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyM') { setMuted(audio, !isMuted(audio)); return; }
+  if (game.state === 'docked') {
+    // The shipyard owns the keyboard: 1-4 buy, F/Esc launch.
+    if (e.code === 'KeyF' || e.code === 'Escape') { closeDock(); e.preventDefault(); return; }
+    const buyKeys = { Digit1: 'engine', Digit2: 'scanner', Digit3: 'hull', Digit4: 'tank' };
+    if (buyKeys[e.code]) { tryBuy(buyKeys[e.code]); e.preventDefault(); }
+    return;
+  }
+  if (game.helpOpen) {
+    if (e.code === 'KeyH' || e.code === 'Escape') { toggleHelp(); e.preventDefault(); }
+    return;
+  }
+  if (e.code === 'KeyP' && (game.state === 'flying' || game.state === 'surface')) { togglePause(); e.preventDefault(); return; }
+  if (e.code === 'KeyH' && (game.state === 'flying' || game.state === 'surface')) { toggleHelp(); e.preventDefault(); return; }
+  if (e.code === 'Escape' && game.paused) { togglePause(); e.preventDefault(); return; }
   const k = KEYMAP[e.code];
   if (k) { input[k] = true; e.preventDefault(); }
   if (e.code === 'Enter' && game.state === 'title') startGame();
@@ -129,7 +192,12 @@ function enterSurface(planetId) {
 }
 
 function buildTerrain(planet) {
-  const geo = new THREE.CircleGeometry(420, 48, 0, Math.PI * 2);
+  // A dune field (Vesk) or tide flat (Thalassa): a displaced disc with
+  // two-octave relief so the low star rakes real light and shade across
+  // the ridges, plus scattered rocks for scale. v2: 96 segments, a second
+  // sine octave, and rocks — v1's 48-segment single sine read flat.
+  const group = new THREE.Group();
+  const geo = new THREE.CircleGeometry(420, 96, 0, Math.PI * 2);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
   const seed = planet.id === 'vesk' ? 5 : 9;
@@ -138,7 +206,11 @@ function buildTerrain(planet) {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     const d = Math.hypot(x, z);
-    const h = d < 60 ? 0 : (Math.sin(x * 0.02 + seed) * Math.cos(z * 0.017 + seed * 2) * 7 + rnd() * 2);
+    const h = d < 45 ? 0 : (
+      Math.sin(x * 0.02 + seed) * Math.cos(z * 0.017 + seed * 2) * 7
+      + Math.sin(x * 0.053 + seed * 3) * Math.cos(z * 0.041 + seed) * 2.6
+      + Math.sin((x + z) * 0.011 + seed * 5) * 3.2
+    );
     pos.setY(i, h);
   }
   geo.computeVertexNormals();
@@ -146,35 +218,98 @@ function buildTerrain(planet) {
     color: planet.id === 'vesk' ? 0xb57a3e : 0x2e6f8e, roughness: 1, metalness: 0,
   });
   const terrain = new THREE.Mesh(geo, mat);
-  terrain.userData.noiseSeed = seed;
-  return terrain;
+  group.add(terrain);
+  // Scattered rocks: deterministic, out of the rover's spawn lane.
+  const rockMat = new THREE.MeshStandardMaterial({
+    color: planet.id === 'vesk' ? 0x6e4a26 : 0x1d455c, roughness: 1, metalness: 0,
+  });
+  for (let i = 0; i < 36; i++) {
+    const ang = rnd() * Math.PI * 2;
+    const dist = 55 + rnd() * 320;
+    const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
+    if (Math.abs(x + 30) < 12 && Math.abs(z) < 12) continue; // keep the rover lane clear
+    const s = 1 + rnd() * 3.2;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rockMat);
+    rock.position.set(x, terrainHeightAt({ userData: { noiseSeed: seed } }, x, z) + s * 0.35, z);
+    rock.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
+    rock.scale.y = 0.6 + rnd() * 0.3;
+    group.add(rock);
+  }
+  group.userData.noiseSeed = seed;
+  return group;
 }
 
 function terrainHeightAt(terrain, x, z) {
   const seed = terrain.userData.noiseSeed;
-  return Math.sin(x * 0.02 + seed) * Math.cos(z * 0.017 + seed * 2) * 7;
+  const d = Math.hypot(x, z);
+  if (d < 45) return 0;
+  return Math.sin(x * 0.02 + seed) * Math.cos(z * 0.017 + seed * 2) * 7
+    + Math.sin(x * 0.053 + seed * 3) * Math.cos(z * 0.041 + seed) * 2.6
+    + Math.sin((x + z) * 0.011 + seed * 5) * 3.2;
 }
 
 function buildRover() {
+  // v2: a real machine, not a box — upper deck, panel seams, sensor mast
+  // with a dish, twin headlights, suspension arms and hubbed wheels, a
+  // whip antenna and an amber beacon. v1's plain box read toy-like up close.
   const rover = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(4.4, 1.6, 2.6),
-    new THREE.MeshStandardMaterial({ color: 0x4a5160, roughness: 0.5, metalness: 0.7 }),
-  );
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x4a5160, roughness: 0.5, metalness: 0.7 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x22262f, roughness: 0.7, metalness: 0.5 });
+  const lightMat = new THREE.MeshStandardMaterial({ color: 0x8a93a5, roughness: 0.4, metalness: 0.8 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.6, 2.6), bodyMat);
   body.position.y = 1.4;
   rover.add(body);
+  // Upper deck + panel seams.
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.7, 2.0), lightMat);
+  deck.position.set(-0.3, 2.45, 0);
+  rover.add(deck);
+  for (const z of [-1.31, 1.31]) {
+    const seam = new THREE.Mesh(new THREE.BoxGeometry(4.42, 0.08, 0.08), darkMat);
+    seam.position.set(0, 1.9, z);
+    rover.add(seam);
+  }
+  const hatch = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 1.6), darkMat);
+  hatch.position.set(0.9, 2.22, 0);
+  rover.add(hatch);
+  // Sensor mast with a camera head and a small dish.
   const mast = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 0.12, 2.4, 8),
-    new THREE.MeshStandardMaterial({ color: 0x8a93a5, roughness: 0.5, metalness: 0.8 }),
+    new THREE.CylinderGeometry(0.12, 0.12, 2.4, 8), lightMat,
   );
   mast.position.set(-1.2, 3, 0);
   rover.add(mast);
+  const camHead = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.4, 0.5), darkMat);
+  camHead.position.set(-1.2, 4.3, 0);
+  rover.add(camHead);
+  const dish = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.5, 12, 1, true), lightMat);
+  dish.rotation.x = -Math.PI / 2.6;
+  dish.position.set(-1.2, 4.75, 0);
+  rover.add(dish);
   const lamp = new THREE.Sprite(new THREE.SpriteMaterial({
     map: glowSpriteTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   }));
   lamp.scale.set(4, 4, 1);
   lamp.position.set(-1.2, 4.2, 0);
   rover.add(lamp);
+  // Whip antenna + amber beacon on the rear deck.
+  const whip = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.2, 6), lightMat);
+  whip.position.set(1.9, 3.4, -0.8);
+  rover.add(whip);
+  const beaconLamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.22, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffb347, emissive: 0xff8c1a, emissiveIntensity: 1.6 }),
+  );
+  beaconLamp.position.set(1.9, 2.9, 0.8);
+  rover.add(beaconLamp);
+  // Headlights: twin emissive lenses up front.
+  for (const z of [-0.8, 0.8]) {
+    const lampMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xfff2cc, emissive: 0xffe9a8, emissiveIntensity: 2.0 }),
+    );
+    lampMesh.position.set(-2.25, 1.5, z);
+    rover.add(lampMesh);
+  }
+  // Wheels with suspension arms and hubs.
   for (const [x, z] of [[-1.5, -1.5], [-1.5, 1.5], [1.5, -1.5], [1.5, 1.5], [0, -1.5], [0, 1.5]]) {
     const wheel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.7, 0.7, 0.5, 12),
@@ -183,6 +318,19 @@ function buildRover() {
     wheel.rotation.x = Math.PI / 2;
     wheel.position.set(x, 0.7, z);
     rover.add(wheel);
+    const hub = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.3, 0.3, 0.56, 10),
+      new THREE.MeshStandardMaterial({ color: 0x8a93a5, roughness: 0.4, metalness: 0.85 }),
+    );
+    hub.rotation.x = Math.PI / 2;
+    hub.position.set(x, 0.7, z);
+    rover.add(hub);
+    const arm = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.09, 1.1, 6), darkMat,
+    );
+    arm.position.set(x, 1.15, z * 0.82);
+    arm.rotation.x = z > 0 ? 0.5 : -0.5;
+    rover.add(arm);
   }
   return rover;
 }
@@ -237,6 +385,31 @@ function exitSurface() {
 // Exposed so shots.js can stage the surface shot.
 game.enterSurface = enterSurface;
 
+// The flare front as a 3D shell: one faint additive sphere that grows
+// with the mission clock. v1 left it HUD-only after a wireframe-cage /
+// grey-wash attempt; v2 tries a single low-opacity additive shell —
+// outside it, a faint orange dome around the star; inside it, the sky
+// itself burns. If it washes the frame, it goes (see updateFlareShell).
+const flareShell = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 48, 32),
+  new THREE.MeshBasicMaterial({
+    color: 0xff5a2a, transparent: true, opacity: 0.05,
+    side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false,
+  }),
+);
+flareShell.renderOrder = 1;
+scene.add(flareShell);
+game.flareShell = flareShell; // exposed for the playtest's visual sanity check
+
+function updateFlareShell() {
+  // Stronger near the front, fainter far away — never a wash.
+  const fr = flareRadius(res);
+  flareShell.scale.setScalar(Math.max(1, fr));
+  const camD = camera.position.length();
+  const near = 1 - Math.min(1, Math.abs(camD - fr) / 1800);
+  flareShell.material.opacity = 0.03 + 0.05 * near;
+}
+
 // --- Scan ring + triangulation lines, drawn while a scan runs. ---
 const scanRing = new THREE.Mesh(
   new THREE.RingGeometry(0.85, 1, 64),
@@ -276,6 +449,21 @@ function animate(now) {
   const rawDt = Math.min(0.05, (now - last) / 1000);
   last = now;
   const dt = game.frozen ? 0 : rawDt;
+  updateFlareShell();
+
+  if (game.paused) {
+    // Paused: freeze the sim, keep rendering the frame and the HUD.
+    setThrustHum(audio, false, false);
+    renderer.render(scene, camera);
+    updateHud(hudEls, game);
+    return;
+  }
+  if (game.state === 'docked') {
+    // At the Ark shipyard: the clock is stopped, the panel owns the screen.
+    renderer.render(scene, camera);
+    updateHud(hudEls, game);
+    return;
+  }
 
   if (game.state === 'title') {
     // Slow orbit around the system behind the title screen.
@@ -343,7 +531,10 @@ function updateFlying(dt, t) {
     }
     return;
   }
-  const forward = updateFlight(flight, input, dt, gravityBodies());
+  // Effective ship stats: the engine upgrade's multipliers, recomputed
+  // every frame so a purchase at the Ark takes effect the moment you launch.
+  game.mods = { thrustMul: effThrustMul(res), maxSpeedMul: effMaxSpeedMul(res) };
+  const forward = updateFlight(flight, input, dt, gravityBodies(), game.mods);
   tickResources(res, flight, dt, flight.pos.length());
   if (game.landCooldown > 0) game.landCooldown -= dt;
 
@@ -402,12 +593,12 @@ function updateFlying(dt, t) {
   }
 
   // --- Interaction: scan, mine, dock, land. ---
-  const target = nearestTarget(flight.pos, sys.planets, anomalies, sys.beltRocks, game.surveyed);
+  const target = nearestTarget(flight.pos, sys.planets, anomalies, sys.beltRocks, game.surveyed, effScanRange(res));
   const rock = nearestRock(flight.pos, sys.beltRocks);
   const arkD = flight.pos.distanceTo(sys.ark.position);
   let prompt = '';
   if (input.scan && target) {
-    const event = advanceScan(scan, target, dt, flight.pos, log);
+    const event = advanceScan(scan, target, dt, flight.pos, log, effScanSeconds(res));
     if (event) onScanComplete(event);
     setScanProgress(hudEls, scan.progress);
     prompt = target.kind === 'planet'
@@ -418,7 +609,7 @@ function updateFlying(dt, t) {
     scan.mining = true;
     const gained = SHIP.mineRatePerSec * dt;
     rock.mined += gained;
-    res.fuel = Math.min(SHIP.fuelMax, res.fuel + gained);
+    res.fuel = Math.min(effFuelMax(res), res.fuel + gained);
     // The rock visibly shrinks as it is mined out.
     const shrink = new THREE.Object3D();
     const s = rock.size * Math.max(0.2, 1 - (rock.mined / 25) * 0.8);
@@ -437,14 +628,21 @@ function updateFlying(dt, t) {
     else if (rock) prompt = 'HOLD E — MINE ASTEROID';
   }
   if (arkD < SHIP.dockRange) {
-    prompt = 'PRESS F — DOCK AT THE ARK (bank data, refuel, repair)';
-    // Only dock when there is something to do, so a held F key cannot spam it.
-    if (input.interact && (res.data > 0 || res.fuel < 100 || res.hull < 100)) {
+    prompt = 'PRESS F — DOCK AT THE ARK (bank data, refuel, repair, upgrade)';
+    // Dock when there is something to do — data to bank, tanks to fill,
+    // hull to patch, or banked data to spend. A held F cannot spam it:
+    // the docked state owns the F key until launch.
+    if (input.interact && (res.data > 0 || res.fuel < effFuelMax(res) || res.hull < effHullMax(res) || res.banked > 0)) {
       input.interact = false;
       const banked = bankData(res);
       logEntry(log, res.elapsed, `Docked: ${banked} data banked. Tanks full, hull patched.`, 'info');
       showBanner(hudEls, `DOCKED — ${banked} DATA BANKED`, 2600);
       playDock(audio);
+      if (hasWon(res, allTriangulated(anomalies))) { endGame(true, STORY.win); return; }
+      game.state = 'docked';
+      setPrompt(hudEls, '');
+      showArkPanel(game);
+      return;
     }
   }
   const landPlanet = game.landCooldown > 0 ? null : sys.planets.find((m) => {
@@ -600,3 +798,10 @@ function endGame(won, reason) {
   }
   requestAnimationFrame(animate);
 })();
+
+// Diagnostic handle for the local playtest (headless Chrome): exposes the
+// live game object so the test driver can read state and stage scenarios.
+// Inert — it changes nothing about the game itself. (v1 removed this before
+// commit and the playtest could no longer run against the shipped code;
+// restoring it so every change is verified against the real bytes.)
+window.__farlight = { game };

@@ -4,8 +4,17 @@
 // block audio before a gesture); shot mode never needs it.
 
 export function createAudio() {
-  return { ctx: null, hum: null, humGain: null, enabled: true };
+  return { ctx: null, hum: null, humGain: null, enabled: true, muted: false };
 }
+
+export function setMuted(audio, muted) {
+  audio.muted = muted;
+  if (audio.humGain && audio.ctx) {
+    audio.humGain.gain.setTargetAtTime(muted ? 0 : 0.05, audio.ctx.currentTime, 0.05);
+  }
+}
+
+export function isMuted(audio) { return !!audio.muted; }
 
 function ensureCtx(audio) {
   if (audio.ctx) return audio.ctx;
@@ -38,13 +47,13 @@ export function unlockAudio(audio) {
 
 export function setThrustHum(audio, on, boost) {
   if (!audio.ctx || !audio.humGain) return;
-  const target = on ? (boost ? 0.085 : 0.05) : 0;
+  const target = (on && !audio.muted) ? (boost ? 0.085 : 0.05) : 0;
   audio.humGain.gain.setTargetAtTime(target, audio.ctx.currentTime, 0.08);
   if (audio.hum) audio.hum.frequency.setTargetAtTime(boost ? 74 : 52, audio.ctx.currentTime, 0.1);
 }
 
 function blip(audio, freq, dur, type, gainVal, when) {
-  if (!audio.enabled) return;
+  if (!audio.enabled || audio.muted) return;
   const ctx = ensureCtx(audio);
   if (!ctx) return;
   const t = ctx.currentTime + (when || 0);
@@ -70,6 +79,12 @@ export function playTriangulation(audio) {
   blip(audio, 1040, 0.8, 'triangle', 0.12, 0.2);
 }
 export function playDock(audio) { blip(audio, 220, 0.25, 'square', 0.07); blip(audio, 330, 0.4, 'sine', 0.1, 0.08); }
+export function playUpgrade(audio) {
+  blip(audio, 880, 0.35, 'sine', 0.11);
+  blip(audio, 1174, 0.35, 'sine', 0.11, 0.09);
+  blip(audio, 1568, 0.6, 'sine', 0.1, 0.18);
+}
+export function playDenied(audio) { blip(audio, 196, 0.25, 'square', 0.07); }
 export function playMine(audio) { blip(audio, 180, 0.12, 'square', 0.05); }
 export function playAlarm(audio) {
   blip(audio, 440, 0.3, 'sawtooth', 0.06);

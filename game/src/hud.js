@@ -5,7 +5,8 @@
 // the star, the flare front as a ring, the worlds, the ship, the anomalies.
 
 import { formatClock, flareRadius } from './resources.js';
-import { PALETTE, STORY } from './config.js';
+import { PALETTE, STORY, UPGRADES, UPGRADE_KEYS } from './config.js';
+import { effFuelMax, effHullMax, upgradeSummary, upgradeCost } from './upgrades.js';
 
 export function buildHud() {
   const hud = document.getElementById('hud');
@@ -21,6 +22,7 @@ export function buildHud() {
       <div class="meter"><span class="label">HULL</span><div class="bar"><div id="hud-hull-fill" class="fill hull"></div></div><span id="hud-hull-value" class="value">100</span></div>
       <div class="meter"><span class="label">DATA</span><span id="hud-data-value" class="value big">0</span><span class="label dim">BANKED <span id="hud-banked-value">0</span> / 1000</span></div>
       <div id="hud-triangulation"><span class="label">TRIANGULATION</span><span id="hud-tri-pips"></span></div>
+      <div id="hud-upgrades"><span class="label">UPGRADES</span><span id="hud-upg-pips"></span></div>
     </div>
     <div id="hud-log" class="panel"></div>
     <div id="hud-bottom-right" class="panel">
@@ -42,6 +44,7 @@ export function buildHud() {
     dataValue: document.getElementById('hud-data-value'),
     bankedValue: document.getElementById('hud-banked-value'),
     triPips: document.getElementById('hud-tri-pips'),
+    upgPips: document.getElementById('hud-upg-pips'),
     log: document.getElementById('hud-log'),
     map: document.getElementById('hud-map'),
     prompt: document.getElementById('hud-prompt'),
@@ -65,14 +68,16 @@ export function updateHud(els, game) {
       ? 'radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(227,63,47,0.38) 100%)'
       : 'radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(5,7,15,0.55) 100%)';
   }
-  els.fuelFill.style.width = `${res.fuel.toFixed(0)}%`;
+  els.fuelFill.style.width = `${(res.fuel / effFuelMax(res) * 100).toFixed(0)}%`;
   els.fuelValue.textContent = `${res.fuel.toFixed(0)}`;
-  els.fuelFill.classList.toggle('low', res.fuel < 25);
-  els.hullFill.style.width = `${Math.max(0, res.hull).toFixed(0)}%`;
+  els.fuelFill.classList.toggle('low', res.fuel < effFuelMax(res) * 0.25);
+  els.hullFill.style.width = `${(Math.max(0, res.hull) / effHullMax(res) * 100).toFixed(0)}%`;
   els.hullValue.textContent = `${Math.max(0, Math.round(res.hull))}`;
-  els.hullFill.classList.toggle('low', res.hull < 30);
+  els.hullFill.classList.toggle('low', res.hull < effHullMax(res) * 0.3);
   els.dataValue.textContent = `${res.data}`;
   els.bankedValue.textContent = `${res.banked}`;
+  // Upgrade levels, always on screen: the judge sees the loop at a glance.
+  els.upgPips.textContent = upgradeSummary(res.upgrades);
   // Triangulation pips: three anomalies, three bearings each.
   let pips = '';
   for (const a of anomalies) {
@@ -175,4 +180,34 @@ function drawStarMap(canvas, game) {
   ctx.fillStyle = PALETTE.creamDim;
   ctx.font = '10px monospace';
   ctx.fillText('EMBER SYSTEM', 8, 14);
+}
+
+// --- The Ark shipyard panel: spend banked data on ship systems. ---
+// Rendered by the HUD (it owns the DOM); main.js wires the buy keys and
+// the LAUNCH button. A row is disabled when its track is maxed or the
+// banked data cannot cover it — the player never buys what they can't.
+export function showArkPanel(game) {
+  renderArkPanel(game);
+  document.getElementById('ark-panel').style.display = 'flex';
+}
+
+export function hideArkPanel() {
+  document.getElementById('ark-panel').style.display = 'none';
+}
+
+export function renderArkPanel(game) {
+  const { res } = game;
+  document.getElementById('ark-banked').textContent = `BANKED DATA ${res.banked} — win at 1000, or spend it here`;
+  const rows = document.getElementById('ark-rows');
+  rows.innerHTML = UPGRADE_KEYS.map((k, i) => {
+    const u = UPGRADES[k];
+    const lvl = res.upgrades[k] || 0;
+    const cost = upgradeCost(res.upgrades, k);
+    const maxed = cost === null;
+    const afford = !maxed && res.banked >= cost;
+    return `<div class="ark-row"><span class="ark-key">${i + 1}</span>`
+      + `<span class="ark-name">${u.name}</span><span class="ark-desc">${u.desc}</span>`
+      + `<span class="ark-pips">${'●'.repeat(lvl)}${'○'.repeat(3 - lvl)}</span>`
+      + `<button data-upg="${k}" ${afford ? '' : 'disabled'}>${maxed ? 'MAX' : `BUY ${cost}`}</button></div>`;
+  }).join('');
 }

@@ -48,9 +48,9 @@ export function createScanState() {
 // Find the nearest scannable thing in range of the ship. A surveyed planet
 // is skipped — otherwise its anomaly, which sits at the same point, could
 // never win the tie and the game would be unwinnable.
-export function nearestTarget(shipPos, planetMeshes, anomalies, rocks, surveyed) {
+export function nearestTarget(shipPos, planetMeshes, anomalies, rocks, surveyed, scanRange) {
   let best = null;
-  let bestD = SHIP.scanRange;
+  let bestD = scanRange || SHIP.scanRange;
   for (const mesh of planetMeshes) {
     if (surveyed && surveyed.has(mesh.userData.planet.id)) continue;
     const d = shipPos.distanceTo(mesh.position);
@@ -79,11 +79,11 @@ export function nearestRock(shipPos, rocks) {
 // Advance a scan. Returns a completed event or null.
 // A triangulation bearing only counts when it comes from a new angle:
 // bearings must be at least 40° apart around the anomaly.
-export function advanceScan(scan, target, dt, shipPos, log) {
+export function advanceScan(scan, target, dt, shipPos, log, scanSeconds) {
   if (!target) { scan.scanning = false; scan.progress = 0; return null; }
   scan.target = target;
   scan.scanning = true;
-  scan.progress += dt / SHIP.scanSeconds;
+  scan.progress += dt / (scanSeconds || SHIP.scanSeconds);
   if (scan.progress < 1) return null;
   scan.progress = 0;
   scan.scanning = false;

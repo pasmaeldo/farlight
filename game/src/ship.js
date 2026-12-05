@@ -97,14 +97,17 @@ export function createFlight() {
 }
 
 // Steer with A/D (yaw) and W/S (thrust forward/back); the ship drifts.
-export function updateFlight(flight, input, dt, gravityBodies) {
+// `mods` carries the engine upgrade's multipliers (1 when unupgraded).
+export function updateFlight(flight, input, dt, gravityBodies, mods) {
+  const thrustMul = (mods && mods.thrustMul) || 1;
+  const maxSpeedMul = (mods && mods.maxSpeedMul) || 1;
   const turnRate = 1.9;
   if (input.left) flight.heading += turnRate * dt;
   if (input.right) flight.heading -= turnRate * dt;
   const forward = new THREE.Vector3(-Math.sin(flight.heading), 0, -Math.cos(flight.heading));
   flight.thrusting = input.thrust || input.reverse;
   flight.boosting = input.boost && input.thrust;
-  const accel = SHIP.thrustAccel * (flight.boosting ? SHIP.boostMultiplier : 1);
+  const accel = SHIP.thrustAccel * thrustMul * (flight.boosting ? SHIP.boostMultiplier : 1);
   if (input.thrust) flight.vel.addScaledVector(forward, accel * dt);
   if (input.reverse) flight.vel.addScaledVector(forward, -accel * 0.55 * dt);
   // Gravity wells: the star pulls, planets bend the path — fly close and the
@@ -118,7 +121,8 @@ export function updateFlight(flight, input, dt, gravityBodies) {
   // Light drag keeps routes controllable without killing the drift feel.
   flight.vel.multiplyScalar(Math.max(0, 1 - SHIP.drag * dt));
   const speed = flight.vel.length();
-  if (speed > SHIP.maxSpeed) flight.vel.multiplyScalar(SHIP.maxSpeed / speed);
+  const maxSpeed = SHIP.maxSpeed * maxSpeedMul;
+  if (speed > maxSpeed) flight.vel.multiplyScalar(maxSpeed / speed);
   flight.pos.addScaledVector(flight.vel, dt);
   return forward;
 }

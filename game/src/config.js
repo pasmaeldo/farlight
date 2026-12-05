@@ -107,6 +107,47 @@ export const WIN_BANKED_DATA = 1000;
 export const ANOMALY_SCANS_NEEDED = 3; // triangulation points per anomaly
 export const ANOMALY_DATA = 80;
 
+// Upgrades: banked DATA buys ship systems at the Ark. Each track has 3
+// levels, paid from banked data (not carried data — bank first). The loop's
+// payoff: data stops being only the win counter and starts buying speed,
+// range and survivability. Costs are tuned so one good survey run (~240
+// banked) buys the first level of one track.
+export const UPGRADE_KEYS = ['engine', 'scanner', 'hull', 'tank'];
+export const UPGRADES = {
+  engine: {
+    name: 'ENGINE', desc: 'thrust + speed',
+    levels: [
+      { cost: 150, thrustMul: 1.25, maxSpeedMul: 1.15 },
+      { cost: 300, thrustMul: 1.5, maxSpeedMul: 1.3 },
+      { cost: 500, thrustMul: 1.8, maxSpeedMul: 1.5 },
+    ],
+  },
+  scanner: {
+    name: 'SCANNER', desc: 'faster scans, longer reach',
+    levels: [
+      { cost: 150, scanSeconds: 2.0, scanRangeMul: 1.3 },
+      { cost: 300, scanSeconds: 1.6, scanRangeMul: 1.6 },
+      { cost: 500, scanSeconds: 1.2, scanRangeMul: 2.0 },
+    ],
+  },
+  hull: {
+    name: 'HULL', desc: 'max hull integrity',
+    levels: [
+      { cost: 150, hullMax: 150 },
+      { cost: 300, hullMax: 200 },
+      { cost: 500, hullMax: 300 },
+    ],
+  },
+  tank: {
+    name: 'TANK', desc: 'max fuel capacity',
+    levels: [
+      { cost: 150, fuelMax: 150 },
+      { cost: 300, fuelMax: 200 },
+      { cost: 500, fuelMax: 300 },
+    ],
+  },
+};
+
 // HUD copy — the fiction, in the player's own words.
 export const STORY = {
   title: 'FARLIGHT',

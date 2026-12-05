@@ -38,7 +38,11 @@ function fillNoise(ctx, w, h, rng, base, spots, alphaMin, alphaMax) {
   }
 }
 
-// The dying star: granulation cells, darker limb, hot bright core patches.
+// The dying star: large soft mottling, fine grain, and dim granulation
+// cells — a dying red giant reads as one glowing surface with slow
+// structure, not a field of bright polka dots. (v1's 520 high-alpha kernels
+// read spotty at full size; v2 halves their contrast and doubles their
+// size, and adds low-frequency blotches so the eye reads scale, not noise.)
 export function starTexture() {
   return canvasTexture(512, (ctx, w, h) => {
     // Dark red-orange base, then fine granulation — a dying red giant is
@@ -46,31 +50,43 @@ export function starTexture() {
     ctx.fillStyle = '#8f1f0a';
     ctx.fillRect(0, 0, w, h);
     const rng = makeRng(11);
-    // Fine grain.
+    // Large-scale mottling: slow warm/cool blotches give the surface scale.
+    const blotch = ['rgba(255,110,50,', 'rgba(200,50,20,', 'rgba(255,170,80,', 'rgba(120,20,8,'];
+    for (let i = 0; i < 26; i++) {
+      const x = rng() * w, y = rng() * h, r = 40 + rng() * 70;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const c = blotch[(rng() * blotch.length) | 0];
+      g.addColorStop(0, `${c}${0.05 + rng() * 0.07})`);
+      g.addColorStop(1, `${c}0)`);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    }
+    // Fine grain, kept dim.
     const grain = ['#ff7a3c', '#e33f2f', '#ffb347', '#a02808', '#ff5a2a'];
     for (let i = 0; i < 3200; i++) {
       ctx.fillStyle = grain[(rng() * grain.length) | 0];
-      ctx.globalAlpha = 0.06 + rng() * 0.18;
+      ctx.globalAlpha = 0.04 + rng() * 0.10;
       ctx.beginPath();
-      ctx.arc(rng() * w, rng() * h, 0.5 + rng() * 1.6, 0, Math.PI * 2);
+      ctx.arc(rng() * w, rng() * h, 0.5 + rng() * 1.4, 0, Math.PI * 2);
       ctx.fill();
     }
-    // Granulation cells: small bright kernels, not big blobs.
-    for (let i = 0; i < 520; i++) {
-      const x = rng() * w, y = rng() * h, r = 2 + rng() * 8;
+    // Granulation cells: fewer, larger, softer — bright kernels, not dots.
+    for (let i = 0; i < 240; i++) {
+      const x = rng() * w, y = rng() * h, r = 5 + rng() * 13;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(255,205,130,0.5)');
+      g.addColorStop(0, 'rgba(255,205,130,0.28)');
       g.addColorStop(1, 'rgba(255,120,40,0)');
-      ctx.globalAlpha = 0.5 + rng() * 0.5;
+      ctx.globalAlpha = 0.25 + rng() * 0.25;
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
     }
     // Dark lanes between the cells.
     ctx.globalAlpha = 1;
     for (let i = 0; i < 170; i++) {
-      ctx.fillStyle = 'rgba(70,10,4,0.16)';
+      ctx.fillStyle = 'rgba(70,10,4,0.13)';
       ctx.beginPath();
-      ctx.arc(rng() * w, rng() * h, 6 + rng() * 20, 0, Math.PI * 2);
+      ctx.arc(rng() * w, rng() * h, 8 + rng() * 22, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
