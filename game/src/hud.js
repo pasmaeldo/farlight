@@ -62,11 +62,11 @@ export function updateHud(els, game) {
   const flareK = Math.min(1, res.elapsed / 720);
   els.flareFill.style.width = `${(flareK * 100).toFixed(1)}%`;
   els.clockValue.classList.toggle('danger', res.elapsed > 540);
-  // Under 90 seconds the whole frame burns red at the edges.
-  if (els.vignette) {
-    els.vignette.style.background = res.elapsed > 630
-      ? 'radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(227,63,47,0.38) 100%)'
-      : 'radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(5,7,15,0.55) 100%)';
+  // Under 90 seconds the whole frame burns red at the edges. Otherwise
+  // the vignette belongs to updateFlare (warm burn inside the front) —
+  // don't overwrite its gradient here.
+  if (els.vignette && res.elapsed > 630) {
+    els.vignette.style.background = 'radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(227,63,47,0.38) 100%)';
   }
   els.fuelFill.style.width = `${(res.fuel / effFuelMax(res) * 100).toFixed(0)}%`;
   els.fuelValue.textContent = `${res.fuel.toFixed(0)}`;
@@ -168,6 +168,16 @@ function drawStarMap(canvas, game) {
     const [x, y] = px(p.x, p.z);
     ctx.fillStyle = PALETTE.teal;
     ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+  }
+  // Distress pod: an amber diamond while the crew waits, teal once
+  // rescued, gone once the flare takes it.
+  if (game.distress && !game.distress.lost) {
+    const p = game.sys.distress.group.position;
+    const [x, y] = px(p.x, p.z);
+    ctx.fillStyle = game.distress.rescued ? PALETTE.teal : PALETTE.amber;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 5); ctx.lineTo(x + 4, y); ctx.lineTo(x, y + 5); ctx.lineTo(x - 4, y);
+    ctx.closePath(); ctx.fill();
   }
   // The ship: a cream triangle pointing along its heading.
   const [sx, sy] = px(game.flight.pos.x, game.flight.pos.z);

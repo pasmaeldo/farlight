@@ -56,11 +56,22 @@ export function starTexture() {
       const x = rng() * w, y = rng() * h, r = 40 + rng() * 70;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
       const c = blotch[(rng() * blotch.length) | 0];
-      g.addColorStop(0, `${c}${0.05 + rng() * 0.07})`);
+      g.addColorStop(0, `${c}${0.09 + rng() * 0.09})`);
       g.addColorStop(1, `${c}0)`);
       ctx.globalAlpha = 1;
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    }
+    // Bright flare streaks: a dying giant throws off tongues of fire.
+    for (let i = 0; i < 10; i++) {
+      const x = rng() * w, y = rng() * h, len = 26 + rng() * 46;
+      const ang = rng() * Math.PI * 2;
+      const g = ctx.createLinearGradient(x, y, x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      g.addColorStop(0, 'rgba(255,220,150,0.5)');
+      g.addColorStop(1, 'rgba(255,90,42,0)');
+      ctx.strokeStyle = g;
+      ctx.lineWidth = 2 + rng() * 3;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len); ctx.stroke();
     }
     // Fine grain, kept dim.
     const grain = ['#ff7a3c', '#e33f2f', '#ffb347', '#a02808', '#ff5a2a'];
@@ -72,12 +83,12 @@ export function starTexture() {
       ctx.fill();
     }
     // Granulation cells: fewer, larger, softer — bright kernels, not dots.
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 320; i++) {
       const x = rng() * w, y = rng() * h, r = 5 + rng() * 13;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(255,205,130,0.28)');
+      g.addColorStop(0, 'rgba(255,205,130,0.36)');
       g.addColorStop(1, 'rgba(255,120,40,0)');
-      ctx.globalAlpha = 0.25 + rng() * 0.25;
+      ctx.globalAlpha = 0.3 + rng() * 0.3;
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
     }
@@ -240,6 +251,71 @@ export function glyphTexture() {
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+// The flare wall: a band of fire, painted as vertical flame streaks on
+// transparency so the cylinder it wraps reads as a burning front, not a
+// solid sheet. Deterministic seed, tileable horizontally.
+export function flareWallTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 1024, 256);
+  const rng = makeRng(91);
+  // Base wash: a FAINT warm tint only — the sky must stay dark so the
+  // flame columns read as fire against it. (A 0.85-alpha wash turned the
+  // whole frame into brown fog: the wall adds on both sides of the sky.)
+  const base = ctx.createLinearGradient(0, 256, 0, 0);
+  base.addColorStop(0, 'rgba(255,80,30,0.22)');
+  base.addColorStop(0.5, 'rgba(255,120,40,0.08)');
+  base.addColorStop(1, 'rgba(255,140,60,0)');
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, 1024, 256);
+  // Flame columns: SHORT, NARROW, layered — a band of fire hugging the
+  // horizon, not a curtain filling the sky. The 4000-tall wall's visible
+  // band is only the middle of this texture (horizon ≈ y 124); flames
+  // live in y 146–256, i.e. at and below eye level. Each tongue is three
+  // layers: wide deep-red edge, orange body, narrow white-hot core.
+  // Dark sky between the columns is what makes it read as fire.
+  for (let i = 0; i < 30; i++) {
+    const x = rng() * 1024;
+    const hgt = 40 + rng() * 70;
+    const wid = 25 + rng() * 35;
+    const layers = [
+      [2.2, 0.5, [255, 60, 20]],
+      [1.3, 0.7, [255, 140, 40]],
+      [0.6, 0.95, [255, 220, 130]],
+    ];
+    for (const [wMul, aMul, [r, g, b]] of layers) {
+      const w = wid * wMul;
+      const grad = ctx.createLinearGradient(0, 256, 0, 256 - hgt);
+      grad.addColorStop(0, `rgba(${r},${g},${b},${0.9 * aMul})`);
+      grad.addColorStop(0.5, `rgba(${r},${g},${b},${0.55 * aMul})`);
+      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(x - w / 2, 256);
+      ctx.quadraticCurveTo(x - w / 4, 256 - hgt * 0.55, x, 256 - hgt);
+      ctx.quadraticCurveTo(x + w / 4, 256 - hgt * 0.55, x + w / 2, 256);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // Bright fire line at the very base, and near-white cores near it.
+  const line = ctx.createLinearGradient(0, 256, 0, 232);
+  line.addColorStop(0, 'rgba(255,210,110,0.9)');
+  line.addColorStop(1, 'rgba(255,210,110,0)');
+  ctx.fillStyle = line;
+  ctx.fillRect(0, 232, 1024, 24);
+  for (let i = 0; i < 60; i++) {
+    const x = rng() * 1024, y = 200 + rng() * 54;
+    ctx.fillStyle = `rgba(255,235,180,${0.4 + rng() * 0.5})`;
+    ctx.beginPath(); ctx.arc(x, y, 1.5 + rng() * 3, 0, Math.PI * 2); ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.repeat.set(6, 1);
   return tex;
 }
 

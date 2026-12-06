@@ -63,6 +63,7 @@ export function stageShot(game, id) {
     game.cameraShot.pos.addScaledVector(right, 30);
     prefillLog(game, [
       [12, 'KESTREL launched. Ember is dying.', 'info'],
+      [48, 'DISTRESS — derelict pod adrift near the belt. Life signs faint.', 'warn'],
       [96, 'HALDANE: dead moon. Dark side hides anomaly 1.', 'find'],
       [188, 'TRIANGULATION 1/3 — Meridian bearing locked.', 'signal'],
     ]);
@@ -102,11 +103,22 @@ export function stageShot(game, id) {
     game.anomalies[1].bearings = [1.2];
     game.enterSurface('vesk');
     game.hudEls.banner.style.opacity = '0'; // landing banner is mid-fade; keep the frame clean
-    // Rover parked beside the beacon, camera low behind it.
+    // Rover parked beside the beacon, camera low behind it, looking
+    // past it toward Ember — the dying star sits low on the horizon
+    // behind the rover (v3: the old fixed offset aimed ~31° off the
+    // star, so Ember never appeared; Meridian is ~90° from Ember as
+    // seen from Vesk, so it leaves the frame — which also kills v2's
+    // stray-ring artifact).
     const r = game.surface.rover.position.clone();
+    const toStar = new THREE.Vector3(0, r.y, 0).sub(r).setY(0).normalize();
+    const side = new THREE.Vector3(-toStar.z, 0, toStar.x);
+    // Rover faces the camera (headlights + fill-lit front toward us;
+    // its default heading 0.6 shows the shadowed rear), framed in the
+    // clear middle of the frame — above the log panel and the prompt.
+    game.surface.roverHeading = Math.atan2(toStar.x, toStar.z);
     game.cameraShot = {
-      pos: new THREE.Vector3(r.x - 26, r.y + 9, r.z + 30),
-      look: new THREE.Vector3(r.x + 18, r.y + 2, r.z - 24),
+      pos: r.clone().addScaledVector(toStar, -18).add(new THREE.Vector3(0, 7, 0)).addScaledVector(side, 10),
+      look: r.clone().addScaledVector(toStar, 25).add(new THREE.Vector3(0, 0, 0)),
     };
     prefillLog(game, [
       [240, 'VESK surveyed: ash dunes, 60 data.', 'find'],
@@ -127,6 +139,8 @@ export function stageShot(game, id) {
     game.res.upgrades.tank = 1;
     for (const a of game.anomalies) a.bearings = [0.4, 2.1, 4.0];
     game.signalRevealed = true;
+    game.distress.rescued = true;
+    sys.distress.group.userData.state = 'rescued';
     const ark = sys.ark.position.clone();
     game.flight.pos.set(ark.x + 420, 55, ark.z + 520);
     game.flight.vel.set(0, 0, 0);
@@ -138,6 +152,7 @@ export function stageShot(game, id) {
       [430, 'TRIANGULATION 3/3 — Meridian anomaly solved.', 'signal'],
       [505, 'HALDANE signal triangulated. 2/3 anomalies done.', 'signal'],
       [548, 'BELT CLUSTER triangulated. THE FIRST SIGNAL IS REAL.', 'signal'],
+      [565, 'RESCUED — 3 crew aboard, tanks salvaged. (+120 data, +25 fuel)', 'find'],
       [590, 'Docked: 720 data banked. One run left.', 'info'],
       [612, 'FLARE WARNING — the front passed Korvac. Run.', 'warn'],
     ]);

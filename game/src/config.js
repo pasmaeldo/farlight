@@ -93,6 +93,11 @@ export const ARK = { orbit: 700, angle: 140, radius: 26 };
 // The asteroid belt, between Korvac and Meridian: fuel, and the third anomaly.
 export const BELT = { inner: 2000, outer: 2220, count: 340, anomalyAngle: 285 };
 
+// Distress call: a derelict pod adrift just inside the belt, crew alive.
+// The flare front passes its orbit ~290 s into the mission — answer the
+// call before then, or the pod is lost. Rescue pays data + salvaged fuel.
+export const DISTRESS = { orbit: 1850, angle: 130, radius: 14, data: 120, fuel: 25, announceAt: 45, holdSeconds: 2.5, range: 130 };
+
 // The First Signal — a derelict alien ring far beyond Ilya. It stays hidden
 // (a faint shimmer only) until all three anomalies are triangulated.
 export const FIRST_SIGNAL = { orbit: 3650, angle: 205, radius: 90 };

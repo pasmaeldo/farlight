@@ -6,10 +6,11 @@
 // script, so modules read it off the window instead of importing it.
 const THREE = window.THREE;
 
-import { PLANETS, ARK, BELT, FIRST_SIGNAL } from './config.js';
+import { PLANETS, ARK, BELT, FIRST_SIGNAL, DISTRESS } from './config.js';
 import {
   makeRng, starTexture, craterTexture, desertTexture, oceanTexture,
   volcanicTexture, bandedTexture, iceTexture, glyphTexture, glowTexture,
+  flareWallTexture,
 } from './textures.js';
 
 const TEXTURE_FOR = {
@@ -36,7 +37,7 @@ export function buildSolarSystem(scene) {
   // Corona: two additive glow shells so the star reads as light, not a ball.
   const coronaTex = glowTexture('rgba(255,190,110,0.9)', 'rgba(255,90,42,0)');
   const coronas = [];
-  for (const scale of [1000, 1600]) {
+  for (const scale of [1200, 1900]) {
     const corona = new THREE.Sprite(new THREE.SpriteMaterial({
       map: coronaTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
     }));
@@ -45,6 +46,79 @@ export function buildSolarSystem(scene) {
     coronas.push(corona);
   }
   out.corona = coronas;
+
+  // --- The flare wall: a band of fire at the front's radius. ---
+  // v2's faint full sphere was invisible (opacity 0.03–0.08); v1's
+  // wireframe cage and the torus ring both read as artifacts. A wall band
+  // reads as a front: from outside it is a glowing horizon of flame, from
+  // inside it is the far side of the fire, low on the sky. The flame
+  // texture is additive and the band is short (open cylinder), so it never
+  // washes the frame. main.js resizes it to flareRadius() every frame.
+  // The wall is 4000 tall on purpose: from inside, its top and bottom
+  // edges stay out of frame, so no hard edge cuts the sky (a 1400-tall
+  // wall showed its bottom edge as a dark band across the lower frame).
+  const wallGeo = new THREE.CylinderGeometry(1, 1, 4000, 96, 1, true);
+  const wallMat = new THREE.MeshBasicMaterial({
+    map: flareWallTexture(), transparent: true, opacity: 0.7,
+    side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const flareWall = new THREE.Mesh(wallGeo, wallMat);
+  flareWall.renderOrder = 2;
+  scene.add(flareWall);
+  out.flareWall = flareWall;
+
+  // --- Embers: burning motes drifting off the star. ---
+  // A point cloud that follows the camera; the motes drift outward and
+  // wrap, so the air itself feels hot. Opacity is driven by how deep the
+  // camera sits inside the front (main.js).
+  const emberCount = 420;
+  const emberGeo = new THREE.BufferGeometry();
+  const emberPos = new Float32Array(emberCount * 3);
+  const emberRng = makeRng(123);
+  for (let i = 0; i < emberCount; i++) {
+    emberPos[i * 3] = (emberRng() - 0.5) * 1600;
+    emberPos[i * 3 + 1] = (emberRng() - 0.5) * 1600;
+    emberPos[i * 3 + 2] = (emberRng() - 0.5) * 1600;
+  }
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPos, 3));
+  const emberMat = new THREE.PointsMaterial({
+    color: 0xffa050, size: 3.2, sizeAttenuation: true,
+    transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const embers = new THREE.Points(emberGeo, emberMat);
+  embers.frustumCulled = false;
+  scene.add(embers);
+  out.embers = embers;
+
+  // --- The derelict: a distress pod adrift just inside the belt. ---
+  // A battered cylinder, a broken panel, one blinking amber light. It
+  // tumbles slowly; the light goes steady teal when the crew is rescued,
+  // dark when the flare takes it (main.js drives both).
+  const pod = new THREE.Group();
+  const podHull = new THREE.Mesh(
+    new THREE.CylinderGeometry(3, 3.6, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 0.85, metalness: 0.4 }),
+  );
+  podHull.rotation.z = Math.PI / 2.4;
+  pod.add(podHull);
+  const podPanel = new THREE.Mesh(
+    new THREE.BoxGeometry(7, 0.4, 4),
+    new THREE.MeshStandardMaterial({ color: 0x2a2f3a, roughness: 0.6, metalness: 0.7 }),
+  );
+  podPanel.position.set(2, 3.4, 1);
+  podPanel.rotation.set(0.4, 0.3, 0.9);
+  pod.add(podPanel);
+  const podLight = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTexture('rgba(255,179,71,0.95)', 'rgba(255,179,71,0)'),
+    blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+  }));
+  podLight.scale.set(16, 16, 1);
+  podLight.position.set(-5, 2, 0);
+  pod.add(podLight);
+  const podA = THREE.MathUtils.degToRad(DISTRESS.angle);
+  pod.position.set(Math.cos(podA) * DISTRESS.orbit, 18, Math.sin(podA) * DISTRESS.orbit);
+  scene.add(pod);
+  out.distress = { group: pod, light: podLight, hull: podHull };
 
   // The one key light in the whole game: warm, from the star's direction.
   const key = new THREE.DirectionalLight(0xffb070, 1.35);
@@ -170,10 +244,9 @@ export function buildSolarSystem(scene) {
   scene.add(signal);
   out.firstSignal = { group: signal, glyphBand, signalGlow };
 
-  // The flare front is NOT drawn as a 3D shell: a sphere that size renders
-  // either as a wireframe cage or as a grey wash over the whole sky. The
-  // front lives on the HUD instead — the star map ring, the FLARE IN clock,
-  // and the warning banner — where it reads clearly.
+  // The flare front IS drawn in 3D now: a flame-textured wall band at the
+  // front's radius (v3) plus drifting embers — see main.js updateFlare().
+  // The front also lives on the HUD (star map ring, FLARE IN clock).
 
   // --- Starfield: three parallax layers of points. ---
   const starGeo = new THREE.BufferGeometry();
@@ -197,11 +270,24 @@ export function buildSolarSystem(scene) {
   return out;
 }
 
-// Advance orbits, spin the star, reveal the signal. The flare front is not
-// drawn in 3D (see buildSolarSystem) — it lives on the HUD and the star map.
+// Advance orbits, spin the star, reveal the signal, tumble the derelict
+// and blink its light. The flare wall/embers are driven by main.js
+// (updateFlare), which knows the camera position and the mission clock.
 export function updateSolarSystem(sys, t, signalRevealed) {
   sys.star.rotation.y = t * 0.004;
-  for (const c of sys.corona) c.material.opacity = 0.55 + Math.sin(t * 1.2) * 0.08;
+  for (const c of sys.corona) c.material.opacity = 0.65 + Math.sin(t * 1.2) * 0.08;
+  sys.distress.group.rotation.y = t * 0.12;
+  sys.distress.group.rotation.x = Math.sin(t * 0.07) * 0.2;
+  // Distress light blinks amber while the crew waits; steady once rescued,
+  // dark once lost (main.js sets userData.state).
+  const st = sys.distress.group.userData.state || 'waiting';
+  if (st === 'waiting') {
+    sys.distress.light.material.opacity = 0.35 + 0.65 * (Math.sin(t * 4) > 0 ? 1 : 0.15);
+  } else if (st === 'rescued') {
+    sys.distress.light.material.opacity = 0.9;
+  } else {
+    sys.distress.light.material.opacity = 0;
+  }
   for (const mesh of sys.planets) {
     const p = mesh.userData.planet;
     mesh.position.copy(planetPosition(p, t));

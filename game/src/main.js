@@ -4,7 +4,7 @@
 // the loop exists so the screenshots are renders of a real, working game.
 
 const THREE = window.THREE;
-import { SHIP, PLANETS, ARK, BELT, FIRST_SIGNAL, WIN_BANKED_DATA, STORY, MISSION_SECONDS } from './config.js';
+import { SHIP, PLANETS, ARK, BELT, FIRST_SIGNAL, DISTRESS, WIN_BANKED_DATA, STORY, MISSION_SECONDS } from './config.js';
 import { buildSolarSystem, updateSolarSystem, planetPosition } from './solarSystem.js';
 import { buildShip, createFlight, updateFlight, poseShip } from './ship.js';
 import { createAnomalies, createScanState, nearestTarget, nearestRock, advanceScan, triangulatedCount, allTriangulated } from './scanning.js';
@@ -26,6 +26,12 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x05070f);
 const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.5, 30000);
 camera.position.set(0, 60, 400);
+
+// A faint warm fill light that rides with the camera: the ship's
+// camera-facing side is backlit by the star, and without it the hull
+// reads black in every shot.
+const fillLight = new THREE.PointLight(0xffe8c8, 0.9, 260);
+scene.add(fillLight);
 
 const sys = buildSolarSystem(scene);
 const shipObj = buildShip(scene);
@@ -185,7 +191,7 @@ function enterSurface(planetId) {
   // Park the ship on the ground behind the rover.
   shipObj.group.position.set(groundPos.x - 70, terrainHeightAt(terrain, -70, 0) + 3, groundPos.z + 30);
   shipObj.group.rotation.set(0, 0.6, 0);
-  game.surface = { planet, terrain, rover, beacon, groundPos, collected: false, roverHeading: 0.6, roverSpeed: 0 };
+  game.surface = { planet, terrain, rover, beacon, groundPos, collected: false, roverHeading: 0.6, roverSpeed: 0, tracks: [], trackDist: 0 };
   game.state = 'surface';
   logEntry(log, res.elapsed, `TOUCHDOWN — ${planet.siteName}. Beacon 40m out.`, 'find');
   showBanner(hudEls, `LANDED — ${planet.siteName.toUpperCase()}`, 3000);
@@ -196,6 +202,9 @@ function buildTerrain(planet) {
   // two-octave relief so the low star rakes real light and shade across
   // the ridges, plus scattered rocks for scale. v2: 96 segments, a second
   // sine octave, and rocks — v1's 48-segment single sine read flat.
+  // v3: vertex colours — ridges run pale and warm, hollows dark ash or
+  // deep water, with pale sand / foam patches — so the ground reads as
+  // terrain, not one flat brown disc.
   const group = new THREE.Group();
   const geo = new THREE.CircleGeometry(420, 96, 0, Math.PI * 2);
   geo.rotateX(-Math.PI / 2);
@@ -214,8 +223,23 @@ function buildTerrain(planet) {
     pos.setY(i, h);
   }
   geo.computeVertexNormals();
+  const baseCol = new THREE.Color(planet.id === 'vesk' ? 0xb57a3e : 0x2e6f8e);
+  const darkCol = new THREE.Color(planet.id === 'vesk' ? 0x5e3a18 : 0x12303f);
+  const paleCol = new THREE.Color(planet.id === 'vesk' ? 0xe8b64c : 0x7fc4e8);
+  const colors = new Float32Array(pos.count * 3);
+  const tmpCol = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const h = pos.getY(i);
+    const n = Math.sin(x * 0.11 + seed * 7) * Math.cos(z * 0.09 + seed * 3);
+    const t = Math.min(1, Math.max(0, (h + 6) / 18)); // 0 in hollows, 1 on ridges
+    tmpCol.copy(darkCol).lerp(baseCol, 0.55 + 0.45 * t);
+    if (n > 0.55) tmpCol.lerp(paleCol, (n - 0.55) * 0.8);
+    colors[i * 3] = tmpCol.r; colors[i * 3 + 1] = tmpCol.g; colors[i * 3 + 2] = tmpCol.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   const mat = new THREE.MeshStandardMaterial({
-    color: planet.id === 'vesk' ? 0xb57a3e : 0x2e6f8e, roughness: 1, metalness: 0,
+    color: 0xffffff, vertexColors: true, roughness: 1, metalness: 0,
   });
   const terrain = new THREE.Mesh(geo, mat);
   group.add(terrain);
@@ -223,7 +247,7 @@ function buildTerrain(planet) {
   const rockMat = new THREE.MeshStandardMaterial({
     color: planet.id === 'vesk' ? 0x6e4a26 : 0x1d455c, roughness: 1, metalness: 0,
   });
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < 60; i++) {
     const ang = rnd() * Math.PI * 2;
     const dist = 55 + rnd() * 320;
     const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
@@ -235,9 +259,40 @@ function buildTerrain(planet) {
     rock.scale.y = 0.6 + rnd() * 0.3;
     group.add(rock);
   }
+  // A few big boulders for scale, half-buried.
+  for (let i = 0; i < 6; i++) {
+    const ang = rnd() * Math.PI * 2;
+    const dist = 80 + rnd() * 220;
+    const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
+    if (Math.abs(x + 30) < 14 && Math.abs(z) < 14) continue;
+    const s = 4 + rnd() * 3;
+    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rockMat);
+    boulder.position.set(x, terrainHeightAt({ userData: { noiseSeed: seed } }, x, z) + s * 0.1, z);
+    boulder.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
+    boulder.scale.y = 0.55 + rnd() * 0.2;
+    group.add(boulder);
+  }
+  // Pebbles near the rover lane: small, close, they sell the scale.
+  for (let i = 0; i < 24; i++) {
+    const ang = rnd() * Math.PI * 2;
+    const dist = 20 + rnd() * 100;
+    const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
+    if (Math.abs(x + 30) < 10 && Math.abs(z) < 10) continue;
+    const s = 0.3 + rnd() * 0.6;
+    const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rockMat);
+    pebble.position.set(x, terrainHeightAt({ userData: { noiseSeed: seed } }, x, z) + s * 0.3, z);
+    pebble.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
+    group.add(pebble);
+  }
   group.userData.noiseSeed = seed;
   return group;
 }
+
+// Rover tracks: dark tread marks dropped as the rover drives, oldest
+// recycled — the ground remembers where you have been.
+const trackGeo = new THREE.CircleGeometry(1.1, 8);
+trackGeo.rotateX(-Math.PI / 2);
+const trackMat = new THREE.MeshBasicMaterial({ color: 0x1a1410, transparent: true, opacity: 0.5, depthWrite: false });
 
 function terrainHeightAt(terrain, x, z) {
   const seed = terrain.userData.noiseSeed;
@@ -385,29 +440,54 @@ function exitSurface() {
 // Exposed so shots.js can stage the surface shot.
 game.enterSurface = enterSurface;
 
-// The flare front as a 3D shell: one faint additive sphere that grows
-// with the mission clock. v1 left it HUD-only after a wireframe-cage /
-// grey-wash attempt; v2 tries a single low-opacity additive shell —
-// outside it, a faint orange dome around the star; inside it, the sky
-// itself burns. If it washes the frame, it goes (see updateFlareShell).
-const flareShell = new THREE.Mesh(
-  new THREE.SphereGeometry(1, 48, 32),
-  new THREE.MeshBasicMaterial({
-    color: 0xff5a2a, transparent: true, opacity: 0.05,
-    side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false,
-  }),
-);
-flareShell.renderOrder = 1;
-scene.add(flareShell);
-game.flareShell = flareShell; // exposed for the playtest's visual sanity check
+// --- The flare front in 3D (v3): a wall of fire + drifting embers. ---
+// v2's single faint additive sphere was invisible in practice (opacity
+// 0.03–0.08); v1's wireframe cage and the torus ring both read as
+// artifacts. The wall is a short flame-textured band at the front's
+// radius: from outside it is a glowing horizon of fire, from inside it is
+// the far side of the burning sky. Embers drift past the camera the
+// deeper you sit inside the front, and the vignette burns warm.
+// main.js resizes the wall to flareRadius() every frame.
+const flareWall = sys.flareWall;
+const embers = sys.embers;
+game.flareWall = flareWall; // exposed for the playtest's visual sanity check
+game.embers = embers;
+game.distress = { rescued: false, lost: false, announced: false, progress: 0 };
 
-function updateFlareShell() {
-  // Stronger near the front, fainter far away — never a wash.
+function updateFlare() {
+  // The wall tracks the front; its flame texture scrolls slowly so the
+  // fire feels alive. Opacity fades with distance from the wall so it
+  // never washes the frame when you are far away.
   const fr = flareRadius(res);
-  flareShell.scale.setScalar(Math.max(1, fr));
+  // The wall's height scales with its radius so its top/bottom edges
+  // stay out of frame at any radius (a fixed 4000-tall wall showed its
+  // bottom edge as a dark arc once the front grew past ~3000).
+  const wallH = Math.max(4000, fr * 2.2);
+  flareWall.scale.set(fr, wallH / 4000, fr);
+  if (flareWall.material.map) flareWall.material.map.offset.x = (simTime * 0.004) % 1;
   const camD = camera.position.length();
-  const near = 1 - Math.min(1, Math.abs(camD - fr) / 1800);
-  flareShell.material.opacity = 0.03 + 0.05 * near;
+  const distToWall = Math.abs(camD - fr);
+  const wallNear = 1 - Math.min(1, distToWall / 2600);
+  flareWall.material.opacity = 0.15 + 0.4 * wallNear;
+  // Embers follow the camera and thicken inside the front.
+  const inside = Math.max(0, 1 - camD / fr);
+  embers.position.copy(camera.position);
+  embers.material.opacity = 0.12 + 0.75 * inside;
+  const ep = embers.geometry.attributes.position;
+  for (let i = 0; i < ep.count; i++) {
+    let y = ep.getY(i) + 0.55;
+    if (y > 800) y = -800;
+    ep.setY(i, y);
+  }
+  ep.needsUpdate = true;
+  // The vignette burns warm as the front closes on the camera.
+  const vignette = document.getElementById('vignette');
+  if (vignette && res.elapsed <= 630) {
+    const burn = inside * 0.30;
+    vignette.style.background = burn > 0.02
+      ? `radial-gradient(ellipse at center, rgba(0,0,0,0) 48%, rgba(255,90,42,${burn.toFixed(2)}) 100%)`
+      : 'radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(5,7,15,0.55) 100%)';
+  }
 }
 
 // --- Scan ring + triangulation lines, drawn while a scan runs. ---
@@ -449,7 +529,10 @@ function animate(now) {
   const rawDt = Math.min(0.05, (now - last) / 1000);
   last = now;
   const dt = game.frozen ? 0 : rawDt;
-  updateFlareShell();
+  updateFlare();
+  // Camera fill: a faint warm light riding with the camera so the ship's
+  // camera-facing side never reads pure black against dark space.
+  fillLight.position.copy(camera.position);
 
   if (game.paused) {
     // Paused: freeze the sim, keep rendering the frame and the HUD.
@@ -592,12 +675,53 @@ function updateFlying(dt, t) {
     logEntry(log, res.elapsed, 'WARNING — inside the flare front. Get clear.', 'warn');
   }
 
+  // --- Distress call: a derelict pod adrift just inside the belt. ---
+  // Announced once, early. Answer it (hold E in range) before the flare
+  // front passes its orbit, or it is lost. Rescue pays data + fuel.
+  let prompt = '';
+  const d = game.distress;
+  const podPos = sys.distress.group.position;
+  if (!d.announced && res.elapsed > DISTRESS.announceAt) {
+    d.announced = true;
+    logEntry(log, res.elapsed, 'DISTRESS — derelict pod adrift near the belt. Life signs faint.', 'warn');
+    playDiscovery(audio);
+  }
+  if (!d.rescued && !d.lost && flareRadius(res) > DISTRESS.orbit) {
+    d.lost = true;
+    sys.distress.group.userData.state = 'lost';
+    logEntry(log, res.elapsed, 'The derelict is lost to the flare.', 'warn');
+  }
+  const podD = flight.pos.distanceTo(podPos);
+  const podInRange = !d.rescued && !d.lost && podD < DISTRESS.range;
+  const rescuing = podInRange && input.scan;
+  if (rescuing) {
+    d.progress += dt / DISTRESS.holdSeconds;
+    setScanProgress(hudEls, Math.min(1, d.progress));
+    prompt = 'ANSWERING DISTRESS CALL…';
+    if (Math.random() < dt * 2) playScanPing(audio);
+    if (d.progress >= 1) {
+      d.rescued = true;
+      d.progress = 0;
+      sys.distress.group.userData.state = 'rescued';
+      addData(res, DISTRESS.data);
+      res.fuel = Math.min(effFuelMax(res), res.fuel + DISTRESS.fuel);
+      logEntry(log, res.elapsed, `RESCUED — 3 crew aboard, tanks salvaged. (+${DISTRESS.data} data, +${DISTRESS.fuel} fuel)`, 'find');
+      showBanner(hudEls, 'CREW RESCUED', 3000);
+      playDiscovery(audio);
+      setScanProgress(hudEls, 0);
+    }
+  } else if (podInRange) {
+    d.progress = 0;
+    prompt = 'HOLD E — ANSWER THE DISTRESS CALL';
+  }
+
   // --- Interaction: scan, mine, dock, land. ---
   const target = nearestTarget(flight.pos, sys.planets, anomalies, sys.beltRocks, game.surveyed, effScanRange(res));
   const rock = nearestRock(flight.pos, sys.beltRocks);
   const arkD = flight.pos.distanceTo(sys.ark.position);
-  let prompt = '';
-  if (input.scan && target) {
+  if (rescuing) {
+    // Answering the call owns the E key; the scan/mining chain waits.
+  } else if (input.scan && target) {
     const event = advanceScan(scan, target, dt, flight.pos, log, effScanSeconds(res));
     if (event) onScanComplete(event);
     setScanProgress(hudEls, scan.progress);
@@ -624,8 +748,12 @@ function updateFlying(dt, t) {
   } else {
     scan.scanning = false; scan.progress = 0; scan.mining = false;
     setScanProgress(hudEls, 0);
-    if (target) prompt = target.kind === 'planet' ? `HOLD E — SCAN ${target.ref.name}` : `HOLD E — TRIANGULATE ${target.ref.name}`;
-    else if (rock) prompt = 'HOLD E — MINE ASTEROID';
+    // The distress prompt (set above) wins when the pod is in range;
+    // a scan/mining hint only fills the line when it is not.
+    if (!podInRange) {
+      if (target) prompt = target.kind === 'planet' ? `HOLD E — SCAN ${target.ref.name}` : `HOLD E — TRIANGULATE ${target.ref.name}`;
+      else if (rock) prompt = 'HOLD E — MINE ASTEROID';
+    }
   }
   if (arkD < SHIP.dockRange) {
     prompt = 'PRESS F — DOCK AT THE ARK (bank data, refuel, repair, upgrade)';
@@ -723,11 +851,31 @@ function updateSurface(dt) {
   s.rover.position.z += -Math.cos(s.roverHeading) * s.roverSpeed * dt;
   s.rover.position.y = terrainHeightAt(s.terrain, s.rover.position.x - s.groundPos.x, s.rover.position.z - s.groundPos.z) + 2;
   s.rover.rotation.y = s.roverHeading;
-  // Camera: low chase behind the rover, Ember on the horizon.
-  const back = new THREE.Vector3(Math.sin(s.roverHeading), 0, Math.cos(s.roverHeading));
-  camera.position.copy(s.rover.position).addScaledVector(back, 16);
-  camera.position.y = s.rover.position.y + 6;
-  camera.lookAt(s.rover.position.x - Math.sin(s.roverHeading) * 20, s.rover.position.y + 2, s.rover.position.z - Math.cos(s.roverHeading) * 20);
+  // Tread marks: a dark print every 2.5 units driven, oldest recycled —
+  // even spacing at any speed, so the trail reads in real play and in
+  // the slow headless renderer alike.
+  s.trackDist += Math.abs(s.roverSpeed) * dt;
+  if (s.trackDist > 2.5) {
+    s.trackDist = 0;
+    const mark = new THREE.Mesh(trackGeo, trackMat);
+    mark.position.set(s.rover.position.x, s.rover.position.y - 1.85, s.rover.position.z);
+    mark.rotation.y = s.roverHeading;
+    surfaceGroup.add(mark);
+    s.tracks.push(mark);
+    if (s.tracks.length > 90) surfaceGroup.remove(s.tracks.shift());
+  }
+  // Camera: a staged shot (cameraShot) wins; otherwise a low chase
+  // behind the rover. (Shot 3 stages Ember on the horizon; the chase
+  // camera's fixed rover heading aimed at Meridian instead.)
+  if (game.cameraShot) {
+    camera.position.copy(game.cameraShot.pos);
+    camera.lookAt(game.cameraShot.look);
+  } else {
+    const back = new THREE.Vector3(Math.sin(s.roverHeading), 0, Math.cos(s.roverHeading));
+    camera.position.copy(s.rover.position).addScaledVector(back, 16);
+    camera.position.y = s.rover.position.y + 6;
+    camera.lookAt(s.rover.position.x - Math.sin(s.roverHeading) * 20, s.rover.position.y + 2, s.rover.position.z - Math.cos(s.roverHeading) * 20);
+  }
   // Artifact: E to dig it out.
   const d = s.rover.position.distanceTo(s.beacon.position);
   if (!s.collected && d < 14) {
