@@ -278,10 +278,12 @@ export function flareWallTexture() {
   // live in y 146–256, i.e. at and below eye level. Each tongue is three
   // layers: wide deep-red edge, orange body, narrow white-hot core.
   // Dark sky between the columns is what makes it read as fire.
-  for (let i = 0; i < 30; i++) {
+  // v4: fewer, WIDER tongues (20, not 30) with more height spread — the
+  // v3 columns read as thin parallel rain from inside the front.
+  for (let i = 0; i < 20; i++) {
     const x = rng() * 1024;
-    const hgt = 40 + rng() * 70;
-    const wid = 25 + rng() * 35;
+    const hgt = 50 + rng() * 110;
+    const wid = 45 + rng() * 55;
     const layers = [
       [2.2, 0.5, [255, 60, 20]],
       [1.3, 0.7, [255, 140, 40]],

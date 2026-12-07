@@ -2,8 +2,10 @@
 // frame: a fixed ship position, a fixed camera, a fixed mission clock, and a
 // pre-filled log — no wall-clock or random layout in shot mode, so the same
 // URL always renders the same frame. The four shots tell the story:
-// 1) the cover — the ship, the dying star, the flare front;
-// 2) scanning Meridian — the triangulation mechanic in action;
+// 1) the derelict pod — the dying star behind it, the flare wall arcing
+//    across the sky, the stakes in the log;
+// 2) scanning Meridian — the triangulation mechanic in action, Ember
+//    peeking out beside the ringed giant, the flare wall behind it;
 // 3) on the surface — the rover and the buried beacon;
 // 4) the race home — the flare close behind, the log full.
 //
@@ -45,31 +47,39 @@ export function stageShot(game, id) {
   game.frozen = true;
   const sys = game.sys;
   if (id === 1) {
-    // COVER: the skiff silhouetted against Ember, the flare front arcing
-    // across the system, Meridian and its rings in frame, the Ark behind.
+    // POD: the skiff at the derelict pod, Ember huge behind it, the flare
+    // wall arcing across the sky between pod and star. The pod's amber
+    // light blinks left of centre; the log opens on the stakes. (v4: the
+    // v3 star vista was a beautiful but generic frame — the pod is the
+    // story, so it is in the frame now.)
     game.res.elapsed = 210;
     game.res.data = 240;
     game.res.banked = 0;
     game.res.fuel = 78;
     game.anomalies[0].bearings = [0.4];
-    const ark = sys.ark.position.clone();
-    game.flight.pos.set(ark.x + 180, 42, ark.z + 260);
+    // Ship 110u out from the pod on the far side from the star, offset so
+    // the pod sits left of centre; the camera looks past it at Ember.
+    const pod = sys.distress.group.position.clone();
+    const toStar = new THREE.Vector3(0, pod.y, 0).sub(pod).setY(0).normalize();
+    const side = new THREE.Vector3(-toStar.z, 0, toStar.x);
+    game.flight.pos.copy(pod).addScaledVector(toStar, -70).add(new THREE.Vector3(0, 34, 0)).addScaledVector(side, 42);
     game.flight.vel.set(0, 0, 0);
     faceStar(game.flight, game.flight.pos);
     game.flight.thrusting = true; // engines lit for the cover
     chaseCamera(game, 46, 15, 90);
-    // Nudge the camera right so the ship sits left of centre, star right.
-    const right = new THREE.Vector3(-Math.cos(game.flight.heading), 0, Math.sin(game.flight.heading));
-    game.cameraShot.pos.addScaledVector(right, 30);
+    game.trail.seedArc(new THREE.Vector3(0, 0, 0), 0.35, 140);
     prefillLog(game, [
-      [12, 'KESTREL launched. Ember is dying.', 'info'],
+      [12, 'EMBER IS DYING — 12 minutes until the flare burns this system clean.', 'warn'],
       [48, 'DISTRESS — derelict pod adrift near the belt. Life signs faint.', 'warn'],
       [96, 'HALDANE: dead moon. Dark side hides anomaly 1.', 'find'],
       [188, 'TRIANGULATION 1/3 — Meridian bearing locked.', 'signal'],
     ]);
   } else if (id === 2) {
     // SCAN: tight on Meridian, the scan ring expanding, triangulation arcs
-    // converging on the rings anomaly.
+    // converging on the rings anomaly. (v4: the ship sits on the far side
+    // of Meridian from Ember, offset sideways so the star peeks out beside
+    // the ringed giant — the flare wall arcs across the sky behind the
+    // rings, and the scan reads against the fire.)
     game.res.elapsed = 380;
     game.res.data = 480;
     game.res.banked = 90; // banked 240 at the Ark, then spent 150 on ENGINE Mk1
@@ -77,11 +87,14 @@ export function stageShot(game, id) {
     game.res.fuel = 61;
     game.anomalies[0].bearings = [0.4, 2.1];
     const m = sys.planets.find((p) => p.userData.planet.id === 'meridian');
-    game.flight.pos.copy(m.position).add(new THREE.Vector3(300, 130, 360));
+    const dir = m.position.clone().setY(0).normalize(); // star → Meridian
+    const side = new THREE.Vector3(-dir.z, 0, dir.x);
+    game.flight.pos.copy(m.position).addScaledVector(dir, 340).addScaledVector(side, 220).add(new THREE.Vector3(0, 130, 0));
     game.flight.vel.set(0, 0, 0);
     game.flight.heading = Math.atan2(-(m.position.x - game.flight.pos.x), -(m.position.z - game.flight.pos.z));
     game.flight.thrusting = true;
     chaseCamera(game, 60, 18, 140);
+    game.trail.seedArc(m.position, 0.6, 180);
     game.scan.target = { kind: 'anomaly', ref: game.anomalies[0], pos: m.position.clone() };
     game.scan.scanning = true;
     game.scan.progress = 0.62;
@@ -148,6 +161,7 @@ export function stageShot(game, id) {
     game.flight.heading = Math.atan2(-(ark.x - game.flight.pos.x), -(ark.z - game.flight.pos.z));
     game.flight.thrusting = true;
     chaseCamera(game, 40, 13, 110);
+    game.trail.seedArc(new THREE.Vector3(0, 0, 0), 0.5, 160);
     prefillLog(game, [
       [430, 'TRIANGULATION 3/3 — Meridian anomaly solved.', 'signal'],
       [505, 'HALDANE signal triangulated. 2/3 anomalies done.', 'signal'],

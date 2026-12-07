@@ -112,7 +112,7 @@ export function buildSolarSystem(scene) {
     map: glowTexture('rgba(255,179,71,0.95)', 'rgba(255,179,71,0)'),
     blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
   }));
-  podLight.scale.set(16, 16, 1);
+  podLight.scale.set(26, 26, 1);
   podLight.position.set(-5, 2, 0);
   pod.add(podLight);
   const podA = THREE.MathUtils.degToRad(DISTRESS.angle);
@@ -121,10 +121,10 @@ export function buildSolarSystem(scene) {
   out.distress = { group: pod, light: podLight, hull: podHull };
 
   // The one key light in the whole game: warm, from the star's direction.
-  const key = new THREE.DirectionalLight(0xffb070, 1.35);
+  const key = new THREE.DirectionalLight(0xffb070, 1.5);
   key.position.set(1, 0.35, 0.4).normalize().multiplyScalar(1000);
   scene.add(key);
-  scene.add(new THREE.AmbientLight(0x223044, 0.55));
+  scene.add(new THREE.AmbientLight(0x223044, 0.65));
   const rim = new THREE.DirectionalLight(0x7fc4e8, 0.25); // cool counter-light
   rim.position.set(-800, 200, -600);
   scene.add(rim);
@@ -267,6 +267,28 @@ export function buildSolarSystem(scene) {
   }));
   scene.add(stars);
 
+  // --- Nebulae: faint deep-colour washes far out, so the sky is never
+  // pure black. Very low alpha, additive — they tint the dark, they never
+  // light the frame. (v4: the v3 sky read empty in the cover shot.)
+  const nebulae = [];
+  const nebDefs = [
+    { c: ['rgba(255,90,42,0.10)', 'rgba(255,90,42,0)'], pos: [9000, 1500, 2000], s: 7500 },
+    { c: ['rgba(57,208,196,0.08)', 'rgba(57,208,196,0)'], pos: [-7000, -1000, 8000], s: 6500 },
+    { c: ['rgba(120,90,200,0.08)', 'rgba(120,90,200,0)'], pos: [3000, 2500, -9500], s: 8000 },
+    { c: ['rgba(255,179,71,0.07)', 'rgba(255,179,71,0)'], pos: [-9000, 2000, -4000], s: 6000 },
+    { c: ['rgba(255,90,42,0.07)', 'rgba(255,90,42,0)'], pos: [1000, -2500, 10000], s: 7000 },
+  ];
+  for (const n of nebDefs) {
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(n.c[0], n.c[1]), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+    }));
+    spr.scale.set(n.s, n.s, 1);
+    spr.position.set(n.pos[0], n.pos[1], n.pos[2]);
+    scene.add(spr);
+    nebulae.push(spr);
+  }
+  out.nebulae = nebulae;
+
   return out;
 }
 
@@ -282,7 +304,7 @@ export function updateSolarSystem(sys, t, signalRevealed) {
   // dark once lost (main.js sets userData.state).
   const st = sys.distress.group.userData.state || 'waiting';
   if (st === 'waiting') {
-    sys.distress.light.material.opacity = 0.35 + 0.65 * (Math.sin(t * 4) > 0 ? 1 : 0.15);
+    sys.distress.light.material.opacity = 0.35 + 0.65 * (Math.sin(t * 4) > 0 ? 1 : 0.55);
   } else if (st === 'rescued') {
     sys.distress.light.material.opacity = 0.9;
   } else {

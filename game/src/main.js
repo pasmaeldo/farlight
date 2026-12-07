@@ -30,7 +30,7 @@ camera.position.set(0, 60, 400);
 // A faint warm fill light that rides with the camera: the ship's
 // camera-facing side is backlit by the star, and without it the hull
 // reads black in every shot.
-const fillLight = new THREE.PointLight(0xffe8c8, 0.9, 260);
+const fillLight = new THREE.PointLight(0xffe8c8, 1.15, 260);
 scene.add(fillLight);
 
 const sys = buildSolarSystem(scene);
@@ -162,7 +162,7 @@ document.getElementById('title-screen').addEventListener('click', () => {
 function startGame() {
   game.state = 'flying';
   document.getElementById('title-screen').style.display = 'none';
-  logEntry(log, 0, 'KESTREL launched. Ember is dying.', 'info');
+  logEntry(log, 0, 'EMBER IS DYING — 12 minutes until the flare burns this system clean.', 'warn');
   logEntry(log, 0, 'Triangulate the First Signal: 3 anomalies, 3 angles each.', 'info');
   showTitle(hudEls, 'FARLIGHT', 'Last Survey of the Ember Star');
 }
@@ -433,6 +433,7 @@ function exitSurface() {
   surfaceGroup.clear();
   game.surface = null;
   game.state = 'flying';
+  clearTrail(); // the return to orbit starts a fresh path
   game.landCooldown = 3; // don't let a held F key land again at once
   logEntry(log, res.elapsed, 'Back in orbit. The beacon’s data is aboard.', 'find');
 }
@@ -501,6 +502,66 @@ const scanLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(
 const scanLine = new THREE.Line(scanLineGeo, new THREE.LineBasicMaterial({ color: 0x39d0c4, transparent: true, opacity: 0.7 }));
 scanLine.visible = false;
 scene.add(scanLine);
+
+// --- Flight trail: a fading line of the ship's recent path. ---
+// The slingshot exists in the log but was invisible; the trail makes the
+// curved flight path read in the frame — a slingshot arc around a planet,
+// an orbital sweep home. Additive, so the tail fades to black = invisible.
+const TRAIL_MAX = 48;
+const trailGeo = new THREE.BufferGeometry();
+const trailPosArr = new Float32Array(TRAIL_MAX * 3);
+const trailColArr = new Float32Array(TRAIL_MAX * 3);
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPosArr, 3));
+trailGeo.setAttribute('color', new THREE.BufferAttribute(trailColArr, 3));
+const trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({
+  vertexColors: true, transparent: true, opacity: 0.55,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+trailLine.frustumCulled = false;
+trailLine.renderOrder = 1;
+trailLine.visible = false;
+scene.add(trailLine);
+const trailPoints = [];
+function refreshTrail() {
+  const n = trailPoints.length;
+  for (let i = 0; i < n; i++) {
+    const p = trailPoints[i];
+    trailPosArr[i * 3] = p.x; trailPosArr[i * 3 + 1] = p.y; trailPosArr[i * 3 + 2] = p.z;
+    const t = n <= 1 ? 1 : i / (n - 1); // 0 oldest → 1 newest
+    trailColArr[i * 3] = t * 1.0; trailColArr[i * 3 + 1] = t * 0.62; trailColArr[i * 3 + 2] = t * 0.30;
+  }
+  trailGeo.attributes.position.needsUpdate = true;
+  trailGeo.attributes.color.needsUpdate = true;
+  trailGeo.setDrawRange(0, n);
+  trailLine.visible = n >= 2;
+}
+function recordTrail() {
+  const last = trailPoints[trailPoints.length - 1];
+  if (last && last.distanceTo(flight.pos) < 6) return;
+  trailPoints.push(flight.pos.clone());
+  if (trailPoints.length > TRAIL_MAX) trailPoints.shift();
+  refreshTrail();
+}
+function clearTrail() { trailPoints.length = 0; refreshTrail(); }
+// Seed a curved arc of past positions ending at the ship — shot mode is
+// frozen, so the trail would otherwise be empty in every screenshot.
+// centre: the body the arc curves around; sweep: radians of arc;
+// drop: how far the tail dips below the ship's plane — a flat arc viewed
+// edge-on projects to a straight wire, a dipping arc reads as a curve.
+function seedTrailArc(centre, sweep, drop) {
+  trailPoints.length = 0;
+  const endA = Math.atan2(flight.pos.z - centre.z, flight.pos.x - centre.x);
+  const r = Math.hypot(flight.pos.x - centre.x, flight.pos.z - centre.z);
+  const d = drop || 0;
+  for (let i = 0; i < TRAIL_MAX; i++) {
+    const t = i / (TRAIL_MAX - 1); // 0 tail → 1 ship
+    const a = endA - sweep + sweep * t;
+    trailPoints.push(new THREE.Vector3(centre.x + Math.cos(a) * r, flight.pos.y - (1 - t) * d, centre.z + Math.sin(a) * r));
+  }
+  refreshTrail();
+}
+game.trail = { points: trailPoints, seedArc: seedTrailArc, clear: clearTrail };
+game.fillLight = fillLight;
 
 // Atmosphere halos are billboards and ring planes are huge: up close
 // either fills the frame with a grey wash. Fade them out as the camera
@@ -618,6 +679,7 @@ function updateFlying(dt, t) {
   // every frame so a purchase at the Ark takes effect the moment you launch.
   game.mods = { thrustMul: effThrustMul(res), maxSpeedMul: effMaxSpeedMul(res) };
   const forward = updateFlight(flight, input, dt, gravityBodies(), game.mods);
+  recordTrail();
   tickResources(res, flight, dt, flight.pos.length());
   if (game.landCooldown > 0) game.landCooldown -= dt;
 
@@ -840,6 +902,7 @@ function onScanComplete(event) {
 function updateSurface(dt) {
   const s = game.surface;
   if (!s) return;
+  trailLine.visible = false; // the flight trail belongs to space, not the dunes
   // Rover: W/S drive, A/D steer.
   const turn = 1.6;
   if (input.left) s.roverHeading += turn * dt;
